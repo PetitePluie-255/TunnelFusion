@@ -197,17 +197,19 @@
       proxyOn: true,
       meshOn: true,
       fault: 'none', // none | revoked | update_failed | key_expired
-      routingMode: 'rule', // rule | global | direct
+      routingMode: 'profile', // profile | rule | global | direct
+      logFilter: 'all', // all | mesh | proxy
       activeGroup: '主力出口',
       groupChoice: {
         '主力出口': '香港 Hysteria2 01',
         '流媒体服务': '新加坡 VLESS 02',
         '开发与 AI': '东京 Trojan 01',
+        '全局出口': '香港 Hysteria2 01',
       },
       activeProfile: '主力机场订阅',
       profiles: [
-        { name: '主力机场订阅', source: '远程订阅', updated: '10 分钟前', usedGB: 42.8, totalGB: 200, expire: '2027-03-01', rules: 1420 },
-        { name: '自建香港节点', source: '本地文件', updated: '3 天前', usedGB: null, totalGB: null, expire: '长期有效', rules: 56 },
+        { id: 'p1', name: '主力机场订阅', source: '远程订阅', hasUrl: true, updated: '10 分钟前', usedGB: 42.8, totalGB: 200, expire: '2027-03-01', rules: 1420 },
+        { id: 'p2', name: '自建香港节点', source: '本地文件', hasUrl: false, updated: '3 天前', usedGB: null, totalGB: null, expire: '长期有效', rules: 56 },
       ],
       nodes: [
         { name: '自动选优', proto: 'URLTest', ms: 22, udp: true },
@@ -233,16 +235,21 @@
         { name: 'ipad-mini', ip: '100.64.0.14', sys: 'iOS', online: false, direct: false, relay: '', ms: null, advertised: [] },
       ],
       streams: [
-        { target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
-        { target: '192.168.80.1:80', kind: 'mesh', rule: '内网子网 192.168.80.0/24', via: '私有组网子网', bytes: '420 KB' },
-        { target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
-        { target: 'bilibili.com:443', kind: 'direct', rule: '国内流量直连', via: '物理网卡 wlan0', bytes: '12.1 MB' },
+        { id: 'c1', target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
+        { id: 'c2', target: '192.168.80.1:80', kind: 'mesh', rule: '内网子网 192.168.80.0/24', via: '私有组网子网', bytes: '420 KB' },
+        { id: 'c3', target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
+        { id: 'c4', target: 'bilibili.com:443', kind: 'direct', rule: '国内流量直连', via: '物理网卡 wlan0', bytes: '12.1 MB' },
+      ],
+      logs: [
+        { seq: 1, src: 'sys', text: '18:41:02 物理网络就绪 wlan0，已刷新受保护系统 DNS 并唤醒组网探测' },
+        { seq: 2, src: 'mesh', text: '18:41:03 组网后台预热登录完成，点对点直连 synology-nas (4 ms)' },
+        { seq: 3, src: 'proxy', text: '18:41:09 api.github.com:443 命中规则 github，经香港 Hysteria2 01 转发' },
       ],
       prefs: {
-        appSplitMode: '绕过已选应用',
-        bypassedApps: ['微信', '招商银行', 'Android Auto'],
-        ipv6Mode: '遵循订阅（禁用时自动拦截公网 IPv6）',
-        prewarmMesh: true,
+        themePref: 'light', // system | light | dark
+        appRoutingMode: 'bypass', // all | bypass | only
+        selectedApps: ['微信', '招商银行', 'Android Auto'],
+        appSearch: '',
         mtu: 1500,
       }
     };
@@ -352,7 +359,7 @@
                 </span>
               </div>
               <div class="text-sm font-semibold mt-2 truncate">${app.mesh.hostname}</div>
-              <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.meshOn ? '组网路由已就绪' : '已停用'}</div>
+              <div class="text-xs tf-num mt-0.5" style="color: ${app.meshOn && app.fault === 'key_expired' ? 'var(--tf-warn)' : 'var(--tf-muted)'};">${!app.meshOn ? '已停用' : (app.fault === 'key_expired' ? '需重新认证' : app.mesh.ip4)}</div>
             </button>
 
             <!-- Proxy Channel Switch -->
@@ -363,8 +370,8 @@
                   <span class="w-3 h-3 rounded-full bg-white"></span>
                 </span>
               </div>
-              <div class="text-sm font-semibold mt-2 truncate">${app.groupChoice['主力出口']}</div>
-              <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.proxyOn ? (app.routingMode === 'rule' ? '按规则分流' : app.routingMode === 'global' ? '全局代理' : '全局直连') : '已停用'}</div>
+              <div class="text-sm font-semibold mt-2 truncate">${app.routingMode === 'global' ? app.groupChoice['全局出口'] : app.groupChoice['主力出口']}</div>
+              <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.proxyOn ? ({ profile: '跟随订阅规则', rule: '按规则分流', global: '全局代理', direct: '全局直连' }[app.routingMode]) : '已停用'}</div>
             </button>
           </div>
 
@@ -445,21 +452,25 @@
 
       let body = '';
       if (app.proxyView === 'nodes') {
-        const groups = Object.keys(app.groupChoice);
+        const groups = app.routingMode === 'global'
+          ? ['全局出口']
+          : Object.keys(app.groupChoice).filter(g => g !== '全局出口');
+        if (!groups.includes(app.activeGroup)) app.activeGroup = groups[0];
         body = `
-          <div class="mt-4 flex items-center justify-between text-xs">
-            <span style="color: var(--tf-muted);">转发模式</span>
-            <div class="inline-flex p-0.5 rounded-full" style="background: var(--tf-subtle);">
+          <div class="mt-4 flex items-center justify-between gap-2 text-xs">
+            <span class="shrink-0" style="color: var(--tf-muted);">转发模式</span>
+            <div class="inline-flex p-0.5 rounded-full overflow-x-auto no-scrollbar" style="background: var(--tf-subtle);">
               ${[
-                { k: 'rule', label: '规则分流' },
-                { k: 'global', label: '全局代理' },
-                { k: 'direct', label: '全局直连' },
+                { k: 'profile', label: '跟随订阅' },
+                { k: 'rule', label: '规则' },
+                { k: 'global', label: '全局' },
+                { k: 'direct', label: '直连' },
               ].map(m => `
-                <button onclick="app.routingMode='${m.k}';render()" class="px-3 py-1 rounded-full font-medium transition-colors" style="${app.routingMode === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
+                <button onclick="app.routingMode='${m.k}';render()" class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-colors" style="${app.routingMode === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
               `).join('')}
             </div>
           </div>
-          ${app.meshOn && app.routingMode !== 'rule' ? `<p class="mt-2 text-xs leading-relaxed" style="color: var(--tf-mesh);">私有组网开启期间，内网设备与子网始终优先直通组网，不受${app.routingMode === 'global' ? '全局代理' : '全局直连'}影响。</p>` : ''}
+          ${app.meshOn && (app.routingMode === 'global' || app.routingMode === 'direct') ? `<p class="mt-2 text-xs leading-relaxed" style="color: var(--tf-mesh);">私有组网开启期间，内网设备与子网始终优先直通组网（内核已从全局候选池剥离组网节点）。</p>` : ''}
 
           <div class="mt-4 flex items-center justify-between gap-2">
             <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
@@ -491,7 +502,7 @@
       } else if (app.proxyView === 'profiles') {
         body = `
           <div class="mt-4 flex items-center justify-between text-xs">
-            <span style="color: var(--tf-muted);">导入的订阅会自动屏蔽本地监听端口</span>
+            <span style="color: var(--tf-muted);">每个订阅独立记忆各策略组所选节点</span>
             <button onclick="openSheet('addProfile')" class="px-3 py-1.5 rounded-full font-medium text-white" style="background: var(--tf-proxy);">导入配置</button>
           </div>
           <div class="mt-3 divide-y border-t border-b" style="border-color: var(--tf-line);">
@@ -499,13 +510,16 @@
               const active = app.activeProfile === p.name;
               const pct = p.totalGB ? Math.round((p.usedGB / p.totalGB) * 100) : 0;
               return `
-                <div onclick="app.activeProfile='${p.name}';render()" class="py-3.5 px-2 cursor-pointer space-y-2" style="${active ? 'background: var(--tf-proxy-soft);' : ''}">
-                  <div class="flex items-center justify-between">
-                    <div class="flex items-center gap-2">
-                      <span class="w-2 h-2 rounded-full" style="background: ${active ? 'var(--tf-proxy)' : 'var(--tf-line)'};"></span>
-                      <span class="text-sm font-medium">${p.name}</span>
+                <div class="py-3.5 px-2 space-y-2" style="${active ? 'background: var(--tf-proxy-soft);' : ''}">
+                  <div class="flex items-center justify-between gap-2">
+                    <button onclick="app.activeProfile='${p.name}';render()" class="flex items-center gap-2 text-left min-w-0 flex-1">
+                      <span class="w-2 h-2 rounded-full shrink-0" style="background: ${active ? 'var(--tf-proxy)' : 'var(--tf-line)'};"></span>
+                      <span class="text-sm font-medium truncate">${p.name}</span>
+                    </button>
+                    <div class="flex items-center gap-2.5 text-xs shrink-0">
+                      ${p.hasUrl ? `<button onclick="refreshProfile('${p.id}')" class="font-medium" style="color: var(--tf-proxy);">更新</button>` : ''}
+                      <button onclick="removeProfile('${p.id}')" class="font-medium" style="color: var(--tf-muted);">删除</button>
                     </div>
-                    <span class="text-xs" style="color: var(--tf-muted);">${p.updated}更新</span>
                   </div>
                   ${p.totalGB ? `
                     <div class="pl-4 space-y-1">
@@ -513,11 +527,11 @@
                         <div class="h-full rounded-full" style="width: ${pct}%; background: var(--tf-proxy);"></div>
                       </div>
                       <div class="flex justify-between text-xs tf-num" style="color: var(--tf-muted);">
-                        <span>已用 ${p.usedGB} GB / ${p.totalGB} GB</span>
+                        <span>已用 ${p.usedGB} GB / ${p.totalGB} GB（${p.updated}）</span>
                         <span>${p.expire} 到期</span>
                       </div>
                     </div>
-                  ` : `<div class="pl-4 text-xs" style="color: var(--tf-muted);">${p.source}，共 ${p.rules} 条分流规则</div>`}
+                  ` : `<div class="pl-4 text-xs" style="color: var(--tf-muted);">${p.source}，共 ${p.rules} 条分流规则（${p.updated}）</div>`}
                 </div>
               `;
             }).join('')}
@@ -539,7 +553,7 @@
               ${app.streams.map(s => {
                 const barColor = s.kind === 'mesh' ? 'var(--tf-mesh)' : s.kind === 'proxy' ? 'var(--tf-proxy)' : 'var(--tf-muted)';
                 return `
-                  <div class="py-3 flex items-center justify-between gap-3 text-xs">
+                  <div class="py-3 flex items-center justify-between gap-2.5 text-xs">
                     <div class="flex items-center gap-2.5 min-w-0">
                       <span class="w-1 h-8 rounded-full shrink-0" style="background: ${barColor};"></span>
                       <div class="min-w-0">
@@ -549,9 +563,12 @@
                         </div>
                       </div>
                     </div>
-                    <div class="text-right shrink-0">
-                      <div class="font-medium" style="color: ${barColor};">${s.via}</div>
-                      <div class="tf-num mt-0.5" style="color: var(--tf-muted);">${s.bytes}</div>
+                    <div class="flex items-center gap-2.5 shrink-0">
+                      <div class="text-right">
+                        <div class="font-medium" style="color: ${barColor};">${s.via}</div>
+                        <div class="tf-num mt-0.5" style="color: var(--tf-muted);">${s.bytes}</div>
+                      </div>
+                      <button onclick="closeOneStream('${s.id}')" class="px-1.5 py-0.5 rounded-full" style="background: var(--tf-subtle); color: var(--tf-muted);" title="断开此连接">×</button>
                     </div>
                   </div>
                 `;
@@ -572,14 +589,19 @@
     }
 
     function renderMesh() {
+      const meshBadge = !app.meshOn
+        ? { label: '未连接', bg: 'var(--tf-subtle)', fg: 'var(--tf-muted)' }
+        : app.fault === 'key_expired'
+          ? { label: '需重新认证', bg: 'var(--tf-warn-soft)', fg: 'var(--tf-warn)' }
+          : { label: '协调器在线', bg: 'var(--tf-mesh-soft)', fg: 'var(--tf-mesh)' };
       return `
         <section class="p-4 rounded-[22px] border space-y-3" style="background: var(--tf-surface); border-color: var(--tf-line);">
           <div class="flex items-start justify-between gap-2">
             <div>
               <div class="flex items-center gap-2">
                 <span class="text-base font-semibold">${app.mesh.hostname}</span>
-                <span class="px-2 py-0.5 rounded-full text-xs font-medium" style="background: ${app.meshOn ? 'var(--tf-mesh-soft)' : 'var(--tf-subtle)'}; color: ${app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-muted)'};">
-                  ${app.meshOn ? '已注册在线' : '未连接'}
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium" style="background: ${meshBadge.bg}; color: ${meshBadge.fg};">
+                  ${meshBadge.label}
                 </span>
               </div>
               <div class="text-xs mt-0.5 tf-num" style="color: var(--tf-muted);">${app.mesh.controlUrl}</div>
@@ -657,36 +679,38 @@
     }
 
     function renderSettings() {
+      const routingSummary = app.prefs.appRoutingMode === 'all'
+        ? '全部应用均经过隧道'
+        : app.prefs.appRoutingMode === 'bypass'
+          ? `绕过已选应用（${app.prefs.selectedApps.length} 个）`
+          : `仅已选应用走隧道（${app.prefs.selectedApps.length} 个，自动排除本应用）`;
       return `
         <div class="divide-y border-t border-b text-xs" style="border-color: var(--tf-line);">
+          <div class="py-4 space-y-2.5">
+            <div class="text-sm font-medium">外观</div>
+            <div class="inline-flex p-0.5 rounded-full" style="background: var(--tf-subtle);">
+              ${[
+                { k: 'system', label: '跟随系统' },
+                { k: 'light', label: '浅色' },
+                { k: 'dark', label: '深色' },
+              ].map(m => `
+                <button onclick="setAppThemePref('${m.k}')" class="px-3 py-1 rounded-full font-medium transition-colors" style="${app.prefs.themePref === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
           <div class="py-4 flex items-center justify-between gap-3">
             <div>
               <div class="text-sm font-medium">分应用走隧道</div>
-              <div class="mt-0.5" style="color: var(--tf-muted);">${app.prefs.appSplitMode}（已选 ${app.prefs.bypassedApps.length} 个应用）</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">${routingSummary}</div>
             </div>
             <button onclick="openSheet('perApp')" class="px-3 py-1.5 rounded-full font-medium" style="background: var(--tf-subtle);">管理名单</button>
           </div>
 
           <div class="py-4 flex items-center justify-between gap-3">
             <div>
-              <div class="text-sm font-medium">公网 IPv6 策略</div>
-              <div class="mt-0.5" style="color: var(--tf-muted);">${app.prefs.ipv6Mode}</div>
-            </div>
-            <button onclick="cycleIpv6Pref()" class="px-3 py-1.5 rounded-full font-medium" style="background: var(--tf-subtle);">切换</button>
-          </div>
-
-          <div class="py-4 flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-medium">启动后立即后台登录组网</div>
-              <div class="mt-0.5" style="color: var(--tf-muted);">省去首次访问内网域名时的握手等待</div>
-            </div>
-            <input type="checkbox" ${app.prefs.prewarmMesh ? 'checked' : ''} onchange="app.prefs.prewarmMesh=this.checked;render()" class="w-4 h-4 accent-[#0D9488]" />
-          </div>
-
-          <div class="py-4 flex items-center justify-between gap-3">
-            <div>
-              <div class="text-sm font-medium">局域网设备直连权限</div>
-              <div class="mt-0.5" style="color: var(--tf-muted);">Android 17 及以上直连同局域网设备所需</div>
+              <div class="text-sm font-medium">局域网访问权限</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">Android 17 及以上直连局域网设备与协调器所需</div>
             </div>
             <span class="font-medium" style="color: var(--tf-mesh);">已授权</span>
           </div>
@@ -694,9 +718,9 @@
           <div class="py-4 flex items-center justify-between gap-3">
             <div>
               <div class="text-sm font-medium">隧道 MTU</div>
-              <div class="mt-0.5" style="color: var(--tf-muted);">蜂窝网络丢包时可尝试调低至 1400</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">变更时自动重建 VPN 接口生效（默认 1500）</div>
             </div>
-            <span class="tf-num font-medium">${app.prefs.mtu}</span>
+            <button onclick="cycleMtu()" class="px-3 py-1.5 rounded-full tf-num font-medium" style="background: var(--tf-subtle);">${app.prefs.mtu}</button>
           </div>
         </div>
       `;
@@ -709,9 +733,52 @@
 
     function resetStreams() {
       app.streams = [
-        { target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
-        { target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
+        { id: 'c1', target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
+        { id: 'c3', target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
       ];
+      render();
+    }
+
+    function closeOneStream(id) {
+      app.streams = app.streams.filter(s => s.id !== id);
+      render();
+    }
+
+    function refreshProfile(id) {
+      const target = app.profiles.find(p => p.id === id);
+      if (target) {
+        target.updated = '刚刚更新';
+        render();
+      }
+    }
+
+    function removeProfile(id) {
+      const target = app.profiles.find(p => p.id === id);
+      if (!target) return;
+      if (target.name === app.activeProfile && app.proxyOn) {
+        alert('该订阅正在运行中，请先切换到其他订阅或关闭公网代理通路后再删除');
+        return;
+      }
+      app.profiles = app.profiles.filter(p => p.id !== id);
+      if (app.activeProfile === target.name) {
+        app.activeProfile = app.profiles[0]?.name || '尚未导入订阅';
+      }
+      render();
+    }
+
+    function setAppThemePref(pref) {
+      app.prefs.themePref = pref;
+      if (pref === 'light' || pref === 'dark') {
+        app.deviceTheme = pref;
+        document.getElementById('phone-root').setAttribute('data-mode', pref);
+        document.getElementById('theme-btn').textContent = pref === 'light' ? '外观：浅色机身' : '外观：深色机身';
+      }
+      render();
+    }
+
+    function cycleMtu() {
+      const mtus = [1500, 1400, 1280];
+      app.prefs.mtu = mtus[(mtus.indexOf(app.prefs.mtu) + 1) % mtus.length];
       render();
     }
 
@@ -720,12 +787,6 @@
         app.mesh.subnets.push(cidr);
         render();
       }
-    }
-
-    function cycleIpv6Pref() {
-      const modes = ['遵循订阅（禁用时自动拦截公网 IPv6）', '强制关闭公网 IPv6（保留组网 IPv6）'];
-      app.prefs.ipv6Mode = modes[(modes.indexOf(app.prefs.ipv6Mode) + 1) % modes.length];
-      render();
     }
 
     function openSheet(kind) {
@@ -785,34 +846,62 @@
           </div>
         `;
       } else if (kind === 'perApp') {
-        title.textContent = '绕过隧道的应用';
-        const candidates = ['微信', '招商银行', 'Android Auto', 'Chrome', 'Termius', '群晖管家'];
+        title.textContent = '分应用走隧道';
+        const candidates = ['微信', '招商银行', 'Android Auto', 'Chrome', 'Termius', '群晖管家']
+          .filter(n => !app.prefs.appSearch || n.toLowerCase().includes(app.prefs.appSearch.toLowerCase()));
         content.innerHTML = `
-          <div class="space-y-2">
-            <p style="color: var(--tf-muted);">勾选的应用不经过代理与组网，直接使用手机物理网络：</p>
-            <div class="divide-y border-t border-b" style="border-color: var(--tf-line);">
-              ${candidates.map(name => `
-                <label class="py-2.5 flex items-center justify-between cursor-pointer">
-                  <span class="font-medium">${name}</span>
-                  <input type="checkbox" ${app.prefs.bypassedApps.includes(name) ? 'checked' : ''} onchange="toggleAppBypass('${name}', this.checked)" class="w-4 h-4 accent-[#1D5BFF]" />
-                </label>
+          <div class="space-y-3">
+            <div class="grid grid-cols-3 p-0.5 rounded-full text-xs" style="background: var(--tf-subtle);">
+              ${[
+                { k: 'all', label: '全部应用' },
+                { k: 'bypass', label: '绕过所选' },
+                { k: 'only', label: '仅代理所选' },
+              ].map(m => `
+                <button onclick="app.prefs.appRoutingMode='${m.k}';openSheet('perApp');render()" class="py-1.5 rounded-full font-medium" style="${app.prefs.appRoutingMode === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
               `).join('')}
             </div>
+            ${app.prefs.appRoutingMode === 'all' ? `
+              <p class="py-4 text-center" style="color: var(--tf-muted);">当前手机上所有应用的匹配流量均经过隧道。</p>
+            ` : `
+              <p style="color: var(--tf-muted);">${app.prefs.appRoutingMode === 'bypass' ? '勾选的应用直接使用物理网络，不经过代理与组网：' : '仅勾选的应用走隧道（系统已自动排除本应用防回环）：'}</p>
+              <input type="text" value="${app.prefs.appSearch}" oninput="app.prefs.appSearch=this.value;openSheet('perApp')" placeholder="搜索应用名称" class="w-full px-3 py-1.5 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              <div class="divide-y border-t border-b" style="border-color: var(--tf-line);">
+                ${candidates.map(name => `
+                  <label class="py-2.5 flex items-center justify-between cursor-pointer">
+                    <span class="font-medium">${name}</span>
+                    <input type="checkbox" ${app.prefs.selectedApps.includes(name) ? 'checked' : ''} onchange="toggleAppSelection('${name}', this.checked)" class="w-4 h-4 accent-[#1D5BFF]" />
+                  </label>
+                `).join('')}
+              </div>
+            `}
           </div>
         `;
       } else if (kind === 'logs') {
-        title.textContent = '网络状态与实时日志';
+        title.textContent = '网络状态与环形日志';
+        const visibleLogs = app.logs.filter(l => app.logFilter === 'all' || l.src === app.logFilter);
         content.innerHTML = `
           <div class="space-y-3">
             <div class="grid grid-cols-2 gap-2 p-3 rounded-xl tf-num" style="background: var(--tf-bg);">
               <div><span style="color: var(--tf-muted);">物理网卡：</span>wlan0</div>
               <div><span style="color: var(--tf-muted);">系统 DNS：</span>192.168.1.1</div>
             </div>
+            <div class="flex items-center justify-between">
+              <div class="inline-flex p-0.5 rounded-full" style="background: var(--tf-subtle);">
+                ${[
+                  { k: 'all', label: '全部' },
+                  { k: 'mesh', label: '组网' },
+                  { k: 'proxy', label: '代理' },
+                ].map(f => `
+                  <button onclick="app.logFilter='${f.k}';openSheet('logs')" class="px-2.5 py-1 rounded-full font-medium" style="${app.logFilter === f.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${f.label}</button>
+                `).join('')}
+              </div>
+              <button onclick="app.logs=[];openSheet('logs')" class="font-medium" style="color: var(--tf-muted);">清空</button>
+            </div>
             <div class="p-3 rounded-xl space-y-1.5 tf-num leading-relaxed" style="background: var(--tf-bg); color: var(--tf-muted);">
-              <div>18:41:02 物理网络就绪 wlan0，已刷新受保护系统 DNS</div>
-              <div style="color: var(--tf-mesh);">18:41:03 组网协调器已连接，点对点直连 synology-nas (4 ms)</div>
-              <div style="color: var(--tf-proxy);">18:41:09 api.github.com:443 命中规则 github，经香港 Hysteria2 01 转发</div>
-              ${app.fault === 'key_expired' ? `<div style="color: var(--tf-warn);">18:42:01 组网协调器返回密钥已过期，等待更换密钥</div>` : ''}
+              ${visibleLogs.length === 0 ? '<div>暂无日志记录</div>' : visibleLogs.map(l => `
+                <div style="color: ${l.src === 'mesh' ? 'var(--tf-mesh)' : l.src === 'proxy' ? 'var(--tf-proxy)' : 'var(--tf-muted)'};">${l.text}</div>
+              `).join('')}
+              ${app.fault === 'key_expired' ? `<div style="color: var(--tf-warn);">18:42:01 组网协调器返回 NeedsLogin（密钥已失效），等待更换密钥</div>` : ''}
             </div>
           </div>
         `;
@@ -852,15 +941,15 @@
 
     function saveProfileSheet() {
       const name = document.getElementById('p-name').value.trim() || '新导入订阅';
-      app.profiles.unshift({ name, source: '远程订阅', updated: '刚刚', usedGB: 1.5, totalGB: 100, expire: '2027-06-01', rules: 860 });
+      app.profiles.unshift({ id: 'p' + Date.now(), name, source: '远程订阅', hasUrl: true, updated: '刚刚更新', usedGB: 1.5, totalGB: 100, expire: '2027-06-01', rules: 860 });
       app.activeProfile = name;
       closeSheet();
       render();
     }
 
-    function toggleAppBypass(name, checked) {
-      if (checked && !app.prefs.bypassedApps.includes(name)) app.prefs.bypassedApps.push(name);
-      if (!checked) app.prefs.bypassedApps = app.prefs.bypassedApps.filter(x => x !== name);
+    function toggleAppSelection(name, checked) {
+      if (checked && !app.prefs.selectedApps.includes(name)) app.prefs.selectedApps.push(name);
+      if (!checked) app.prefs.selectedApps = app.prefs.selectedApps.filter(x => x !== name);
       render();
     }
 
@@ -891,7 +980,11 @@
       document.getElementById('sdk-json').textContent = (!app.proxyOn && !app.meshOn)
         ? 'FusionVpn.stop()'
         : JSON.stringify({
-            proxyYaml: app.proxyOn ? `<${app.activeProfile} · mode: ${app.routingMode}>` : null,
+            proxyYaml: app.proxyOn ? `<${app.activeProfile}>` : null,
+            routingMode: app.routingMode,
+            selectedProxies: app.proxyOn ? app.groupChoice : {},
+            appRouting: { mode: app.prefs.appRoutingMode, packages: app.prefs.appRoutingMode === 'all' ? [] : app.prefs.selectedApps },
+            mtu: app.prefs.mtu,
             tailnet: app.meshOn ? {
               controlUrl: app.mesh.controlUrl,
               hostname: app.mesh.hostname,

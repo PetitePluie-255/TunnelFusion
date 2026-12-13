@@ -4,7 +4,7 @@
 >
 > **分期落地约定（Phase 1 → Phase 2）**：
 > - **首版（Phase 1，直接基于真实接口交付）**：独立 `:app` Compose 模块、首页双通路开关 + 双路合流路由示意图（仅表达路由模式，未接统计接口前不展示虚构网速/连接数）、系统 VPN 授权、代理 YAML 导入与切换、组网接入配置表单、SDK 托管的本地节点状态清理（`resetTailnetState`），以及 `Starting` / `Running` / `Failed` / `UpdateFailed`（开关按 `activeMode` 回显） / `Revoked`（文案统一为「系统已撤销 VPN 权限」）全状态闭环。
-> - **二期（Phase 2，待扩展 SDK 桥接与上游接口后开启）**：① 接入 `mihomo` 公开的统计/策略组/日志接口后，开放实时网速、活跃连接明细与独立 `closeAllConnections()`（保持 VPN 不断开）、策略组切节点与测速；② 待锁定的 `mihomo` 分支为 `outbound.Tailscale` 补充导出 `tsnet` 状态方法后（当前 `server *tsnet.Server` 为私有字段），再开放 Headscale 实际认证态、本机分配的 Tailnet IP、对端设备列表及直连/DERP 路径展示。
+> - **二期（Phase 2，零上游侵入根因方案见 [PHASE2_GUIDE.md](./PHASE2_GUIDE.md)）**：① 在 `core/mobile` 基于公开的 `tsnet.Server` + `outbound.NewBase` 实现自托管 `managedTailnet`（无需修改上游 `mihomo` 分支），解锁 Headscale 实际认证态、启动主动预热、切网 `NetMon.InjectEvent()`、本机分配的 Tailnet IP、对端设备列表及直连/DERP 路径展示；② 接入统计、策略组选点与测速、分应用 VPN 签名闭环、环形诊断日志，以及补齐订阅源增删刷新和同会话预授权密钥保留。
 
 本文档定义基于 TunnelFusion 核心库的 Android 客户端完整界面架构、视觉设计系统、交互流程、字段校验规范，以及支撑界面展示所需的核心层（Go / Kotlin）数据接口映射。设计目标是在一套克制、高辨识度的移动端界面中，自然融合 **FlClash（公网代理策略、订阅、连接流）** 与 **Tailscale / Headscale（内网设备、P2P/中继路径、内网域名、子网路由）** 的核心体验。
 
@@ -210,4 +210,4 @@ flowchart TD
 | **代理策略组展示与切节点** | Phase 2 | `Mobile.proxyGroups(): String`、`Mobile.selectProxy(group, name)` | `tunnel.Proxies()` 读取策略组（过滤内部保留节点 `TunnelFusion-Tailnet`），调用 `Selector.Set(name)` |
 | **代理节点一键测速** | Phase 2 | `Mobile.urlTest(groupOrProxy, url, timeoutMs): String` | `proxy.URLTest(ctx, url, expectedStatus)` |
 | **实时内核日志流** | Phase 2 | `Mobile.setLogger(callback)` | `github.com/metacubex/mihomo/log.Subscribe()` 订阅日志事件 |
-| **组网认证态与对端设备列表** | Phase 2（需补丁） | `Mobile.tailnetStatus(): String` | 当前锁定的 `mihomo` 分支中 `outbound.Tailscale.server`（`*tsnet.Server`）为包内私有字段，无法从 `core/mobile` 直接调 `LocalClient().Status()`；需后续在关联的 `mihomo` 分支增加导出方法后再接入 |
+| **组网认证态与对端设备列表** | Phase 2 | `Mobile.tailnetStatus(): String` | 无需改动上游分支：在 `core/mobile` 自建 `managedTailnet`（包装公开的 `tsnet.Server` + `outbound.NewBase`）直接持有 `LocalClient().Status(ctx)`，详见 [PHASE2_GUIDE.md](./PHASE2_GUIDE.md) |
