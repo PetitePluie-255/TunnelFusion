@@ -1,6 +1,10 @@
 # TunnelFusion 宿主应用 UI/UX 设计方案
 
-> **配套高保真交互设计稿**：[docs/ui_prototype.html](./ui_prototype.html)（独立可运行 HTML 原型，包含完整的浅色/深色机身 Token、SVG 矢量图标与双路合流控制台、底部四栏及抽屉表单交互；可直接用浏览器打开或在实现 Jetpack Compose `:app` 模块时逐项对照，`:android` 模块继续保持无界面 SDK 定位）。
+> **配套高保真交互设计稿**：[docs/ui_prototype.html](./ui_prototype.html)（独立可运行 HTML 原型；`:app` 模块承载 Jetpack Compose 客户端界面，`:android` 模块继续保持无界面 VPN SDK 定位）。
+>
+> **分期落地约定（Phase 1 → Phase 2）**：
+> - **首版（Phase 1，直接基于真实接口交付）**：独立 `:app` Compose 模块、首页双通路开关 + 双路合流路由示意图（仅表达路由模式，未接统计接口前不展示虚构网速/连接数）、系统 VPN 授权、代理 YAML 导入与切换、组网接入配置表单、SDK 托管的本地节点状态清理（`resetTailnetState`），以及 `Starting` / `Running` / `Failed` / `UpdateFailed`（开关按 `activeMode` 回显） / `Revoked`（文案统一为「系统已撤销 VPN 权限」）全状态闭环。
+> - **二期（Phase 2，待扩展 SDK 桥接与上游接口后开启）**：① 接入 `mihomo` 公开的统计/策略组/日志接口后，开放实时网速、活跃连接明细与独立 `closeAllConnections()`（保持 VPN 不断开）、策略组切节点与测速；② 待锁定的 `mihomo` 分支为 `outbound.Tailscale` 补充导出 `tsnet` 状态方法后（当前 `server *tsnet.Server` 为私有字段），再开放 Headscale 实际认证态、本机分配的 Tailnet IP、对端设备列表及直连/DERP 路径展示。
 
 本文档定义基于 TunnelFusion 核心库的 Android 客户端完整界面架构、视觉设计系统、交互流程、字段校验规范，以及支撑界面展示所需的核心层（Go / Kotlin）数据接口映射。设计目标是在一套克制、高辨识度的移动端界面中，自然融合 **FlClash（公网代理策略、订阅、连接流）** 与 **Tailscale / Headscale（内网设备、P2P/中继路径、内网域名、子网路由）** 的核心体验。
 
@@ -80,16 +84,16 @@ flowchart TD
 首页聚焦“3 秒内看清当前双引擎状态并完成日常开关切换”，不堆砌复杂参数：
 
 1. **顶部异常/引导横幅区（按需动态出现，平时隐藏）**
-   - **VPN 权限被抢占（`TunnelState.Revoked`）**：醒目提示“其他 VPN 接管了系统连接，当前隧道已断开”，用户重新打开任意通路开关即可恢复。
-   - **配置热更新回滚提示（`TunnelState.UpdateFailed`）**：当切换订阅或规则热更新失败、内核自动保留旧配置继续运行时，展示非阻断提示条（如*“新配置校验未通过（原因），已维持原隧道连接不断开”*），并将 UI 开关回对齐至 `activeMode`。
+   - **系统撤销 VPN 权限（`TunnelState.Revoked`）**：统一使用文案 **「系统已撤销 VPN 权限」**（同时覆盖用户在系统设置中手动断开 VPN 及被其他 VPN 应用抢占两种情况），两个通路开关回落为关闭态，重新打开任意通路即可恢复。
+   - **配置热更新回滚提示（`TunnelState.UpdateFailed`）**：当切换订阅或规则热更新失败、内核自动保留旧配置继续运行时，展示非阻断提示条（如*“新配置未生效（原因），已继续按原配置运行”*），且**两个通路开关必须按 `activeMode` 回显真实运行态**（而非失败的 `requestedMode`）。
    - **首次开启未完成必要配置**：例如用户点击开启“私有组网”但尚未填写 `controlUrl` 与 `hostname`，直接弹出「私有组网接入设置」半屏抽屉，而不是报错崩溃。
-   - **Tailnet 认证异常告警**：当内嵌 Tailscale 处于 `NeedsLogin`（如预授权密钥过期或设备在 Headscale 后台被删除）时，展示琥珀色告警条“组网预授权密钥已失效，内网设备暂不可达；公网代理仍正常转发”并附「更换密钥」入口。
+   - **Tailnet 认证异常告警（Phase 2）**：待上游导出 `tsnet` 状态接口后，当处于 `NeedsLogin` 时展示琥珀色告警条并附「更换密钥」入口；首版（Phase 1）严格区分 **「VPN 已启动（组网路由已就绪）」** 与 **「协调器已连接」**，不将 `TunnelState.Running` 渲染为“已注册在线”。
    - **Android 17+ 局域网权限提示**：目标系统为 Android 17 及以上且未授予 `ACCESS_LOCAL_NETWORK` 时，提示授权以支持局域网 P2P 直连和内网 Headscale 访问。
 2. **双路信号合流控制台（唯一主视觉卡片，对照 `ui_prototype.html` `renderHome()`）**
-   - 左侧 **「私有组网」通路开关（青色 `#0D9488`，优先级 1）**：展示开关拨杆、本机设备名（如 `pixel-9`）、本机分配到的组网 IPv4（如 `100.64.0.18`）。
-   - 右侧 **「公网代理」通路开关（钴蓝 `#1D5BFF`，优先级 2）**：展示开关拨杆、当前主出口节点名（如 `香港 Hysteria2 01`）、当前转发模式（`按规则分流` / `全局代理` / `全局直连`）。
-   - 中部 **动态双路合流管线图（SVG / Compose Canvas）**：两路曲线汇入底部单一 Android TUN 主干；仅开组网时右侧公网支路显示虚线“公网旁路直连”。
-   - 底部主干读数栏：展示实时 `下行`、`上行` 网速（`tabular-nums` 等宽数字）与 **「全部断开」** 胶囊按钮。
+   - 左侧 **「私有组网」通路开关（青色 `#0D9488`，优先级 1）**：展示开关拨杆、本机配置的 `hostname`；状态副标题在首版显示 **「路由已就绪」**（二期接入 `tsnet` 状态后再显示实际分配的 `100.64.x.y`）。
+   - 右侧 **「公网代理」通路开关（钴蓝 `#1D5BFF`，优先级 2）**：展示开关拨杆、当前激活订阅名（二期接入策略组接口后显示主出口节点名）。
+   - 中部 **动态双路合流管线图（SVG / Compose Canvas）**：用来直观表达当前生效的路由拓扑（两路合流 / 仅组网且公网虚线旁路直连 / 仅代理 / 已关闭）。
+   - 底部主干控制栏：提供 **「全部断开」** 胶囊按钮（调用 `FusionVpn.stop()` 释放 Android VPN，与连接页仅重置活跃连接但不关 VPN 的操作严格区分）；首版未接入流量统计前隐藏网速读数或仅显示当前路由模式说明，二期接入 `trafficSnapshot` 后在同一位置显示实时上下行速率。
 3. **平铺细线状态行（Flush Hairline Rows，不套圆角卡片）**
    - **当前代理订阅行**：显示激活订阅名、已用/总额度与「更换订阅」动作。
    - **本机内网域名与子网行**：显示完整 MagicDNS 域名、已接管子网数量与「接入设置」动作。
@@ -119,8 +123,8 @@ flowchart TD
   - 支持 **URL 链接导入**（可自定义 User-Agent 与自动更新间隔）、**扫描二维码**、**导入本地 `.yaml` 文件**、**从剪贴板粘贴**。
   - 底部附带一行透明化安全说明：*“为保障移动端安全，导入的配置在运行时会自动剥离本地端口监听（mixed-port / external-controller）并由系统 VPN 统一接管 TUN 与 DNS。”*
 
-#### C. 活跃连接（Connections）
-- 顶部提供搜索框（按域名、目标 IP、规则或节点名过滤）、暂停刷新按钮与 **「一键关闭全部连接」**。
+#### C. 活跃连接（Connections，Phase 2）
+- 顶部提供搜索框（按域名、目标 IP、规则或节点名过滤）、暂停刷新按钮与 **「关闭全部连接」**（调用独立的连接清理接口断开现有流，**保持 Android VPN 继续运行**，不调用 `FusionVpn.stop()`）。
 - 单条连接卡片展示：
   - 目标地址（如 `nas-synology.home.example.org:5001` 或 `api.github.com:443`）与协议（`TCP` / `UDP`）。
   - 命中规则（如 `DOMAIN-SUFFIX,home.example.org` 或 `GEOSITE,github`）。
@@ -164,9 +168,9 @@ flowchart TD
 | **协调服务器 URL** | `controlUrl` | 必填；必须为 `https://` 开头，包含合法主机名，**禁止**携带用户名密码、`?query` 或 `#fragment` |
 | **本机设备名称** | `hostname` | 必填；自动转小写，校验正则 `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`（默认可根据手机型号预填如 `pixel-9`） |
 | **MagicDNS 域名后缀** | `dnsSuffix` | 选填；例如 `home.example.org`。校验总长 `<= 253` 且含 `.` 的多级合法 DNS 标签；提示开启后自动配置 Split-DNS 与 Fake-IP 豁免 |
-| **预授权密钥** | `authKey` | 密码输入框（带显隐切换与扫码粘贴）。**智能提示**：检测本地 `tailnet/<sha256>` 状态目录是否已存在——若已注册过，输入框占位符提示*“本地已保存节点身份，留空即可免密连接”*；首次接入提示输入 Pre-Auth Key |
+| **预授权密钥** | `authKey` | 密码输入框（带显隐切换与粘贴）。若 SDK 查询到本地存有该 `(controlUrl, hostname)` 的历史状态文件，仅提示*“本地存有历史节点状态，可留空密钥尝试重连（若服务端已吊销请重新填写）”*，不将目录非空等同于身份有效 |
 | **接管子网路由** | `subnetRoutes` | CIDR 标签列表输入；逐条校验合法 IPv4/IPv6 前缀，**明确拦截 `0.0.0.0/0`、`::/0` 及 IPv4-in-IPv6 地址**，提示需先在 Headscale 审批通过 |
-| **重置本地节点身份** | 清理对应 `StateDir` | 底部红色次级按钮（二次确认）：删除当前 `(controlUrl, hostname)` 对应的本地密钥状态目录，用于更换设备身份或强制使用新密钥重新注册 |
+| **清除本地节点状态** | 调用 SDK `resetTailnetState` | 底部红色次级按钮（UI 二次确认）：**由 `:android` SDK 统一负责校验与删除**（SDK 判断当前组网未占用该身份后清理对应的私有状态目录；若该组网身份正在运行，拒绝清理或要求先关闭组网通路），`:app` 不自行拼接底层目录路径 |
 
 ---
 
@@ -197,13 +201,13 @@ flowchart TD
 
 当前 `:android` 库（[FusionVpn.kt](../android/src/main/java/dev/tunnelfusion/FusionVpn.kt)）仅暴露了最基础的 `prepare`、`start`、`stop` 与 `state` 状态流。为驱动上述完整 UI，建议在 `core/mobile`（`gomobile`）与 `FusionVpn` 门面层按模块补齐以下轻量接口（返回统一 JSON 字符串以适配 `gomobile` 类型限制）：
 
-| UI 模块 | 建议在 `core/mobile` 或 `:android` 新增的能力 | 上游内核直接可用的底层 API |
-| :--- | :--- | :--- |
-| **分应用 VPN** | `TunnelConfig` 增加 `allowedPackages` / `disallowedPackages` | Android `VpnService.Builder.addAllowedApplication` / `addDisallowedApplication` |
-| **首页速率 & 连接数** | `Mobile.trafficSnapshot(): String`（1 秒轮询或回调流） | `statistic.DefaultManager.Now()`（上下行速率）与 `Snapshot()`（总流量与活跃连接列表） |
-| **代理策略组展示与切节点** | `Mobile.proxyGroups(): String`、`Mobile.selectProxy(group, name)` | `tunnel.Proxies()` 读取 `ProxyAdapter` 组信息（过滤掉内部保留节点 `TunnelFusion-Tailnet`），调用 `Selector.Set(name)` |
-| **代理节点一键测速** | `Mobile.urlTest(groupOrProxy, url, timeoutMs): String` | `proxy.URLTest(ctx, url, expectedStatus)` |
-| **代理活跃连接管理** | `Mobile.connections(): String`、`Mobile.closeAllConnections()` | `statistic.DefaultManager.Snapshot()` 及 `tracker.Close()` |
-| **组网本机与对端设备状态** | `Mobile.tailnetStatus(): String` | 从 `activeConfig.Proxies["TunnelFusion-Tailnet"]` 获取 `tsnet.Server.LocalClient().Status(ctx)`，直接拿到 `BackendState`、`Self`、`Peer` 列表、在线态、`CurAddr`（直连）/`Relay`（DERP）及对端 `PrimaryRoutes` |
-| **重置组网本地节点身份** | `FusionVpn.resetTailnetIdentity(context, controlUrl, hostname)` | 删除 `noBackupFilesDir/tunnel-core/tailnet/<sha256>` 目录（需在组网未运行或停止后执行） |
-| **实时内核日志流** | `Mobile.setLogger(callback)` | `github.com/metacubex/mihomo/log.Subscribe()` 订阅日志事件（内嵌 Tailscale 的 `UserLogf` 也已汇入 mihomo `log`） |
+| UI 模块 | 分期 | 建议在 `core/mobile` 或 `:android` 新增的能力 | 底层实现约束与上游 API |
+| :--- | :---: | :--- | :--- |
+| **检查/清理组网本地状态** | **Phase 1** | `FusionVpn.hasTailnetState(context, controlUrl, hostname): Boolean`、`FusionVpn.resetTailnetState(context, controlUrl, hostname): Boolean` | 由 Go 核心层复用 `tailnetStateDir` 计算路径并在 `lifecycleMu` 锁内校验当前运行中的 `activePlan` 未占用该身份后安全删除，宿主 UI 不直接操作底层目录 |
+| **分应用 VPN** | Phase 1/2 | `TunnelConfig` 增加 `allowedPackages` / `disallowedPackages` | Android `VpnService.Builder.addAllowedApplication` / `addDisallowedApplication`（注意变更名单需计入 `InterfaceSignature` 触发重建 TUN） |
+| **首页速率 & 连接数** | Phase 2 | `Mobile.trafficSnapshot(): String` | `statistic.DefaultManager.Now()`（上下行速率）与 `Snapshot()`（总流量与活跃连接数） |
+| **代理活跃连接管理** | Phase 2 | `Mobile.connections(): String`、`Mobile.closeAllConnections()` | `statistic.DefaultManager.Snapshot()` 及遍历 `tracker.Close()`（仅重置连接流，保持 VPN 继续运行） |
+| **代理策略组展示与切节点** | Phase 2 | `Mobile.proxyGroups(): String`、`Mobile.selectProxy(group, name)` | `tunnel.Proxies()` 读取策略组（过滤内部保留节点 `TunnelFusion-Tailnet`），调用 `Selector.Set(name)` |
+| **代理节点一键测速** | Phase 2 | `Mobile.urlTest(groupOrProxy, url, timeoutMs): String` | `proxy.URLTest(ctx, url, expectedStatus)` |
+| **实时内核日志流** | Phase 2 | `Mobile.setLogger(callback)` | `github.com/metacubex/mihomo/log.Subscribe()` 订阅日志事件 |
+| **组网认证态与对端设备列表** | Phase 2（需补丁） | `Mobile.tailnetStatus(): String` | 当前锁定的 `mihomo` 分支中 `outbound.Tailscale.server`（`*tsnet.Server`）为包内私有字段，无法从 `core/mobile` 直接调 `LocalClient().Status()`；需后续在关联的 `mihomo` 分支增加导出方法后再接入 |

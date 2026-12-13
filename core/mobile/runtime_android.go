@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -79,7 +80,7 @@ func (plan *Plan) Start(fd int, protector SocketProtector, home, ifName, gateway
 	cfg, err := parsePlan(plan.raw)
 	if err != nil {
 		activeSocketProtector.Store(nil)
-		return errors.New("mihomo rejected the routing configuration")
+		return profileRejection("configuration", err)
 	}
 	activeConfig = cfg
 	activePlan = plan
@@ -119,6 +120,22 @@ func parsePlan(raw *config.RawConfig) (*config.Config, error) {
 	return cfg, nil
 }
 
+func profileRejection(stage string, err error) error {
+	message := "mihomo rejected the routing " + stage
+	cause := err.Error()
+	switch {
+	case strings.HasPrefix(cause, "rules[") && strings.HasSuffix(cause, " not found"):
+		message += ": a rule references an undefined target"
+	case strings.HasPrefix(cause, "rules["):
+		message += ": invalid routing rule"
+	case strings.HasPrefix(cause, "proxy ") || strings.HasPrefix(cause, "parse proxy"):
+		message += ": invalid proxy definition"
+	case strings.HasPrefix(cause, "dns."):
+		message += ": invalid DNS configuration"
+	}
+	return errors.New(message)
+}
+
 func (plan *Plan) CanReconfigure() bool {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -142,7 +159,7 @@ func (plan *Plan) Reconfigure() error {
 	raw, keepTailnet := plan.reloadConfig()
 	cfg, err := parsePlan(raw)
 	if err != nil {
-		return errors.New("mihomo rejected the routing update")
+		return profileRejection("update", err)
 	}
 	old := activeConfig
 	if keepTailnet {
@@ -205,4 +222,32 @@ func closeProvider(provider P.Provider) {
 	if closer, ok := provider.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
+}
+
+func HasTailnetState(home, controlURL, hostname string) (bool, error) {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	stateDir, err := tailnetStatePath(controlURL, hostname)
+	if err != nil {
+		return false, err
+	}
+	return manageTailnetState(home, stateDir, false)
+}
+
+func ResetTailnetState(home, controlURL, hostname string) (bool, error) {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	stateDir, err := tailnetStatePath(controlURL, hostname)
+	if err != nil {
+		return false, err
+	}
+	if activePlan != nil {
+		if tailnetStateOccupied(activePlan, home, stateDir) {
+			return false, errors.New("Tailnet identity is in use")
+		}
+		if len(activePlan.raw.ProxyProvider) != 0 {
+			return false, errors.New("cannot verify Tailnet identity with active proxy providers")
+		}
+	}
+	return manageTailnetState(home, stateDir, true)
 }

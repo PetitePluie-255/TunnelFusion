@@ -10,9 +10,12 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/metacubex/mihomo/common/orderedmap"
+	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/tunnel"
@@ -48,6 +51,7 @@ type Plan struct {
 	raw             *config.RawConfig
 	routes          []netip.Prefix
 	domains         []string
+	stateDir        string
 	tailnetIdentity [32]byte
 }
 
@@ -62,13 +66,10 @@ func BuildPlan(input string) (*Plan, error) {
 
 	raw := config.DefaultRawConfig()
 	if options.ProxyYAML != nil {
-		if strings.TrimSpace(*options.ProxyYAML) == "" {
-			return nil, errors.New("proxy mode requires a mihomo profile")
-		}
 		var err error
-		raw, err = config.UnmarshalRawConfig([]byte(*options.ProxyYAML))
+		raw, err = readProxyProfile(*options.ProxyYAML)
 		if err != nil {
-			return nil, errors.New("invalid mihomo profile")
+			return nil, err
 		}
 	}
 	publicIPv6 := raw.IPv6
@@ -116,31 +117,31 @@ func hardenProfile(raw *config.RawConfig) {
 	}
 }
 
+func readProxyProfile(profile string) (*config.RawConfig, error) {
+	if strings.TrimSpace(profile) == "" {
+		return nil, errors.New("proxy profile is empty")
+	}
+	raw, err := config.UnmarshalRawConfig([]byte(profile))
+	if err != nil {
+		return nil, errors.New("invalid mihomo YAML profile")
+	}
+	return raw, nil
+}
+
+func ValidateProxyProfile(profile string) error {
+	var document map[string]any
+	if err := yaml.Unmarshal([]byte(profile), &document); err != nil || document == nil {
+		return errors.New("proxy YAML must be a configuration mapping")
+	}
+	_, err := readProxyProfile(profile)
+	return err
+}
+
 func (plan *Plan) addTailnet(options *tailnetSettings) error {
-	control, err := url.Parse(options.ControlURL)
-	if err != nil || control.Scheme != "https" || control.Hostname() == "" ||
-		control.User != nil || control.RawQuery != "" || control.Fragment != "" {
-		return errors.New("Tailnet requires an HTTPS coordination server URL")
-	}
-	if !dnsLabel.MatchString(options.Hostname) {
-		return errors.New("Tailnet device name must be a lowercase DNS label")
-	}
-	domain := strings.ToLower(strings.TrimSuffix(options.Domain, "."))
-	if domain != "" && !validDomain(domain) {
-		return errors.New("invalid Tailnet DNS suffix")
-	}
-	routes := []netip.Prefix{
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
-	}
-	for _, cidr := range options.SubnetRoutes {
-		route, err := netip.ParsePrefix(cidr)
-		if err != nil || route.Bits() == 0 || route.Addr().Is4In6() {
-			return errors.New("Tailnet subnet routes must be IPv4 or IPv6 prefixes with a nonzero prefix length")
-		}
-		route = route.Masked()
-		if !slices.Contains(routes, route) {
-			routes = append(routes, route)
+	fields, control, domain, routes := validateTailnet(options)
+	for _, field := range []string{"controlUrl", "hostname", "dnsSuffix", "authKey", "subnetRoutes"} {
+		if issue := fields[field]; issue != "" {
+			return errors.New(issue)
 		}
 	}
 	raw := plan.raw
@@ -148,6 +149,7 @@ func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	raw.DNS.IPv6 = true
 	identity, _ := json.Marshal(options)
 	plan.tailnetIdentity = sha256.Sum256(identity)
+	plan.stateDir = tailnetStateDir(control.String(), options.Hostname)
 	for _, nodes := range [][]map[string]any{raw.Proxy, raw.ProxyGroup} {
 		for _, node := range nodes {
 			if node["name"] == tailnetProxy {
@@ -158,7 +160,7 @@ func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	raw.Proxy = append(raw.Proxy, map[string]any{
 		"name": tailnetProxy, "type": "tailscale", "control-url": options.ControlURL,
 		"hostname": options.Hostname, "auth-key": options.AuthKey,
-		"state-dir": tailnetStateDir(control.String(), options.Hostname),
+		"state-dir": plan.stateDir,
 		"udp":       true, "accept-routes": len(options.SubnetRoutes) != 0,
 	})
 	rules := make([]string, 0, len(routes)+1)
@@ -184,13 +186,76 @@ func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	return nil
 }
 
+func ValidateTailnetConfig(input string) (string, error) {
+	var options tailnetSettings
+	if err := json.Unmarshal([]byte(input), &options); err != nil {
+		return "", errors.New("invalid Tailnet settings")
+	}
+	fields, _, _, _ := validateTailnet(&options)
+	result, err := json.Marshal(fields)
+	return string(result), err
+}
+
+func validateIdentity(server, host string) (map[string]string, *url.URL) {
+	fields := make(map[string]string)
+	control, err := url.Parse(server)
+	if err != nil || control.Scheme != "https" || control.Hostname() == "" ||
+		control.User != nil || strings.HasSuffix(control.Host, ":") || control.ForceQuery || control.RawQuery != "" || strings.Contains(server, "#") ||
+		(strings.Contains(control.Hostname(), ":") && !isIP(control.Hostname())) ||
+		(!isIP(control.Hostname()) && !validHostname(strings.ToLower(strings.TrimSuffix(control.Hostname(), ".")))) {
+		fields["controlUrl"] = "invalid HTTPS coordination server URL"
+	}
+	if control != nil && control.Port() != "" {
+		port, portErr := strconv.Atoi(control.Port())
+		if portErr != nil || port < 1 || port > 65535 {
+			fields["controlUrl"] = "invalid HTTPS coordination server URL"
+		}
+	}
+	if !dnsLabel.MatchString(host) {
+		fields["hostname"] = "device name must be a lowercase DNS label"
+	}
+	return fields, control
+}
+
+func isIP(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
+}
+
+func validateTailnet(options *tailnetSettings) (map[string]string, *url.URL, string, []netip.Prefix) {
+	fields, control := validateIdentity(options.ControlURL, options.Hostname)
+	domain := strings.ToLower(strings.TrimSuffix(options.Domain, "."))
+	if options.Domain != "" && (!strings.Contains(domain, ".") || !validHostname(domain)) {
+		fields["dnsSuffix"] = "invalid MagicDNS suffix"
+	}
+	if strings.IndexFunc(options.AuthKey, unicode.IsSpace) >= 0 {
+		fields["authKey"] = "pre-auth key contains whitespace"
+	}
+	routes := []netip.Prefix{
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
+	}
+	for _, cidr := range options.SubnetRoutes {
+		route, err := netip.ParsePrefix(cidr)
+		if err != nil || route.Bits() == 0 || route.Addr().Is4In6() {
+			fields["subnetRoutes"] = "subnet routes must be non-default IPv4 or IPv6 prefixes"
+			continue
+		}
+		route = route.Masked()
+		if !slices.Contains(routes, route) {
+			routes = append(routes, route)
+		}
+	}
+	return fields, control, domain, routes
+}
+
 func tailnetStateDir(server, host string) string {
 	sum := sha256.Sum256([]byte(server + "\x00" + host))
 	return fmt.Sprintf("tailnet/%x", sum[:])
 }
 
-func validDomain(domain string) bool {
-	if len(domain) > 253 || !strings.Contains(domain, ".") {
+func validHostname(domain string) bool {
+	if len(domain) > 253 {
 		return false
 	}
 	for _, label := range strings.Split(domain, ".") {

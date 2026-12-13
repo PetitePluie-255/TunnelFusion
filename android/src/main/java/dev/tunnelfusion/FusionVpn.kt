@@ -6,6 +6,10 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.Looper
+import dev.tunnelfusion.core.mobile.Mobile
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -77,6 +81,25 @@ object FusionVpn {
         val notificationId: Int,
         val notification: Notification,
     )
+
+    suspend fun validateProxyProfile(yaml: String) = withContext(Dispatchers.IO) {
+        Mobile.validateProxyProfile(yaml)
+    }
+
+    suspend fun validateTailnetConfig(config: TailnetConfig): Map<String, String> = withContext(Dispatchers.IO) {
+        val fields = JSONObject(Mobile.validateTailnetConfig(config.json().toString()))
+        fields.keys().asSequence().associateWith(fields::getString)
+    }
+
+    suspend fun hasTailnetState(context: Context, controlUrl: String, hostname: String): Boolean =
+        withContext(Dispatchers.IO) {
+            Mobile.hasTailnetState(context.tunnelHome.absolutePath, controlUrl, hostname)
+        }
+
+    suspend fun resetTailnetState(context: Context, controlUrl: String, hostname: String): Boolean =
+        withContext(Dispatchers.IO) {
+            Mobile.resetTailnetState(context.tunnelHome.absolutePath, controlUrl, hostname)
+        }
 
     fun prepare(context: Context): Intent? = VpnService.prepare(context)
 
@@ -164,3 +187,5 @@ object FusionVpn {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Call FusionVpn on the main thread" }
     }
 }
+
+internal val Context.tunnelHome: File get() = File(noBackupFilesDir, "tunnel-core")

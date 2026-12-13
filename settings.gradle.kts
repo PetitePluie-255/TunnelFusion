@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TunnelFusion"
-include(":android")
+include(":android", ":app")

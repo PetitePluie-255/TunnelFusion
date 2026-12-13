@@ -7,7 +7,6 @@ import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
 import dev.tunnelfusion.core.mobile.Mobile
-import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.Executors
 
@@ -69,10 +68,9 @@ class FusionVpnService : VpnService() {
             plan.searchDomains().split(',').filter(String::isNotEmpty).forEach { domain ->
                 builder.addSearchDomain(domain)
             }
-            val home = File(noBackupFilesDir, "tunnel-core")
             checkNotNull(builder.establish()) { "Android rejected the VPN interface" }.use { tun ->
                 plan.start(
-                    tun.fd.toLong(), { fd -> protect(fd.toInt()) }, home.absolutePath,
+                    tun.fd.toLong(), { fd -> protect(fd.toInt()) }, tunnelHome.absolutePath,
                     network.interfaceName, network.gateway, network.dnsCsv,
                 )
                 owner = this

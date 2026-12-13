@@ -19,6 +19,18 @@
 
 产物在 `android/build/outputs/aar/`。默认构建 ARM64、ARM 和 x86-64，也可以用 `-PtunnelTargets=android/arm64` 只构建 ARM64。通过 Gradle 项目依赖接入时，Kotlin Coroutines 会自动传递。直接使用 AAR 的宿主请同时依赖 `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0`。
 
+## Compose 宿主应用
+
+`:app` 是 Phase 1 的可安装应用。`:android` 仍可由其他宿主单独集成。
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+APK 位于 `app/build/outputs/apk/debug/`。先在「代理」导入 Mihomo YAML，或在「组网」填写协调服务器、设备名和可选的密钥、MagicDNS 后缀与子网。回到首页，打开需要的通路并完成系统 VPN 授权。首页的「组网路由已就绪」表示 Android 已安装路由。Headscale 注册通常由首次匹配连接触发。
+
+组网页可以检查并清除已保存的本地节点状态。清除前需确认，运行中正在使用的身份由 SDK 保留。代理配置与组网表单存于应用私有目录，预授权密钥仅存于进程内存。
+
 ## 宿主接入
 
 在主线程调用 `FusionVpn.prepare(context)`。如果它返回 Intent，由宿主启动系统授权页面，授权成功后再调用 `start`。使用正整数通知 ID，并传入宿主创建的前台服务通知。Android 8 及以上需要事先创建对应的通知渠道。

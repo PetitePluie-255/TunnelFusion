@@ -297,7 +297,7 @@
     }
 
     function statusSummary() {
-      if (app.fault === 'revoked') return { text: 'VPN 已被抢占', sdk: 'TunnelState.Revoked', color: 'var(--tf-fault)', active: false };
+      if (app.fault === 'revoked') return { text: '系统已撤销 VPN 权限', sdk: 'TunnelState.Revoked', color: 'var(--tf-fault)', active: false };
       if (app.fault === 'update_failed') return { text: '已回退原连接', sdk: 'TunnelState.UpdateFailed', color: 'var(--tf-warn)', active: true };
       if (app.proxyOn && app.meshOn) return { text: '双路合流中', sdk: 'Running(PROXY_AND_TAILNET)', color: 'var(--tf-mesh)', active: true };
       if (app.proxyOn) return { text: '仅公网代理', sdk: 'Running(PROXY)', color: 'var(--tf-proxy)', active: true };
@@ -315,7 +315,7 @@
       if (app.fault === 'revoked') {
         notice = `
           <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-fault-soft); color: var(--tf-fault);">
-            <div class="text-xs leading-relaxed">其他 VPN 应用接管了系统连接，当前隧道已断开。重新打开任意通路即可恢复。</div>
+            <div class="text-xs leading-relaxed">系统已撤销 VPN 权限，当前隧道已断开。重新打开任意通路即可恢复。</div>
           </div>`;
       } else if (app.fault === 'update_failed') {
         notice = `
@@ -352,7 +352,7 @@
                 </span>
               </div>
               <div class="text-sm font-semibold mt-2 truncate">${app.mesh.hostname}</div>
-              <div class="text-xs tf-num mt-0.5" style="color: var(--tf-muted);">${app.meshOn ? app.mesh.ip4 : '已停用'}</div>
+              <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.meshOn ? '组网路由已就绪' : '已停用'}</div>
             </button>
 
             <!-- Proxy Channel Switch -->
@@ -526,8 +526,8 @@
       } else {
         body = `
           <div class="mt-4 flex items-center justify-between text-xs">
-            <span style="color: var(--tf-muted);">左侧色条区分内网组网、公网代理与直连</span>
-            <button onclick="app.streams=[];render()" class="font-medium" style="color: var(--tf-proxy);">清空连接</button>
+            <span style="color: var(--tf-muted);">仅断开现有连接流，VPN 隧道保持运行</span>
+            <button onclick="app.streams=[];render()" class="font-medium" style="color: var(--tf-proxy);">关闭全部连接</button>
           </div>
           ${app.streams.length === 0 ? `
             <div class="py-12 text-center text-xs space-y-2" style="color: var(--tf-muted);">
@@ -754,14 +754,14 @@
             </div>
             <div>
               <label class="block font-medium mb-1">预授权密钥</label>
-              <input id="f-key" type="password" value="${app.mesh.authKey}" placeholder="${app.mesh.remembered ? '已记住此设备密钥，留空即可自动重连' : '请输入协调器签发的预授权密钥'}" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              <input id="f-key" type="password" value="${app.mesh.authKey}" placeholder="${app.mesh.remembered ? '本地存有历史状态，可留空尝试重连' : '请输入协调器签发的预授权密钥'}" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
             </div>
             <div>
               <label class="block font-medium mb-1">要接管的子网网段（每行一个 CIDR）</label>
               <textarea id="f-subnets" rows="2" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);">${app.mesh.subnets.join('\n')}</textarea>
             </div>
             <div class="pt-1 flex items-center justify-between">
-              <button onclick="app.mesh.remembered=false;openSheet('meshConfig')" class="font-medium" style="color: var(--tf-fault);">清除已保存的设备身份</button>
+              <button onclick="app.mesh.remembered=false;openSheet('meshConfig')" class="font-medium" style="color: var(--tf-fault);">调用 SDK 清除本地状态</button>
               <button onclick="saveMeshSheet()" class="px-4 py-2 rounded-full font-medium text-white" style="background: var(--tf-mesh);">保存设置</button>
             </div>
           </div>
