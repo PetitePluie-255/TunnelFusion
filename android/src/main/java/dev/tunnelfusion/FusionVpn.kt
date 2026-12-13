@@ -49,10 +49,16 @@ enum class TunnelMode { PROXY, TAILNET, PROXY_AND_TAILNET }
 
 sealed interface TunnelState {
     data object Stopped : TunnelState
+    data object Revoked : TunnelState
     data class Starting(val mode: TunnelMode) : TunnelState
     data class Running(val mode: TunnelMode) : TunnelState
     data object Stopping : TunnelState
     data class Failed(val mode: TunnelMode, val message: String) : TunnelState
+    data class UpdateFailed(
+        val activeMode: TunnelMode,
+        val requestedMode: TunnelMode,
+        val message: String,
+    ) : TunnelState
 }
 
 object FusionVpn {
@@ -128,9 +134,28 @@ object FusionVpn {
         }
     }
 
+    internal fun restoreAfterFailedUpdate(failed: Request, previous: Request, message: String): Boolean {
+        checkMainThread()
+        if (desired !== failed) return false
+        desired = previous
+        mutableState.value = TunnelState.UpdateFailed(previous.config.mode, failed.config.mode, message)
+        return true
+    }
+
+    internal fun revoke(service: FusionVpnService, request: Request): Boolean {
+        checkMainThread()
+        if (this.service !== service || desired !== request) return false
+        desired = null
+        mutableState.value = TunnelState.Revoked
+        return true
+    }
+
     internal fun reportStopped() {
         checkMainThread()
-        if (desired == null && mutableState.value !is TunnelState.Failed) {
+        if (desired == null &&
+            mutableState.value !is TunnelState.Failed &&
+            mutableState.value != TunnelState.Revoked
+        ) {
             mutableState.value = TunnelState.Stopped
         }
     }

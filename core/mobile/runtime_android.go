@@ -6,16 +6,15 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 
+	"github.com/metacubex/mihomo/adapter/provider"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
-	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/hub/executor"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/listener/sing_tun"
@@ -36,29 +35,32 @@ var (
 	lifecycleMu           sync.Mutex
 	listener              *sing_tun.Listener
 	activeConfig          *config.Config
+	activePlan            *Plan
 )
 
 func init() {
-	dialer.DefaultSocketHook = func(_, _ string, socket syscall.RawConn) error {
-		guard := activeSocketProtector.Load()
-		if guard == nil {
-			return errors.New("VPN socket protector unavailable")
-		}
-		var protected bool
-		if err := socket.Control(func(fd uintptr) {
-			protected = guard.protector.Protect(int(fd))
-		}); err != nil {
-			return err
-		}
-		if !protected {
-			return errors.New("Android refused to protect the outbound socket")
-		}
-		return nil
+	dialer.DefaultSocketHook = protectSocket
+}
+
+func protectSocket(_, _ string, socket syscall.RawConn) error {
+	guard := activeSocketProtector.Load()
+	if guard == nil {
+		return errors.New("VPN socket protector unavailable")
 	}
+	var protected bool
+	if err := socket.Control(func(fd uintptr) {
+		protected = guard.protector.Protect(int(fd))
+	}); err != nil {
+		return err
+	}
+	if !protected {
+		return errors.New("Android refused to protect the outbound socket")
+	}
+	return nil
 }
 
 // Start borrows fd for the duration of the call and gives the tunnel its own copy.
-func (plan *Plan) Start(fd int, protector SocketProtector, home, systemDNS string) error {
+func (plan *Plan) Start(fd int, protector SocketProtector, home, ifName, gateway, systemDNS string) error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
@@ -72,20 +74,15 @@ func (plan *Plan) Start(fd int, protector SocketProtector, home, systemDNS strin
 		return err
 	}
 	C.SetHomeDir(home)
+	updateNetwork(ifName, gateway, systemDNS)
 	activeSocketProtector.Store(&protection{protector: protector})
-	cfg, err := config.ParseRawConfig(plan.raw)
+	cfg, err := parsePlan(plan.raw)
 	if err != nil {
 		activeSocketProtector.Store(nil)
 		return errors.New("mihomo rejected the routing configuration")
 	}
 	activeConfig = cfg
-	var servers []string
-	for _, server := range strings.Split(systemDNS, ",") {
-		if address, err := netip.ParseAddr(server); err == nil {
-			servers = append(servers, net.JoinHostPort(address.String(), "53"))
-		}
-	}
-	dns.UpdateSystemDNS(servers)
+	activePlan = plan
 	executor.ApplyConfig(cfg, true)
 
 	dup, err := syscall.Dup(fd)
@@ -113,6 +110,57 @@ func (plan *Plan) Start(fd int, protector SocketProtector, home, systemDNS strin
 	return nil
 }
 
+func parsePlan(raw *config.RawConfig) (*config.Config, error) {
+	cfg, err := config.ParseRawConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	replaceSystemResolvers(cfg.DNS)
+	return cfg, nil
+}
+
+func (plan *Plan) CanReconfigure() bool {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	return plan.canReconfigure()
+}
+
+func (plan *Plan) canReconfigure() bool {
+	return listener != nil && activePlan != nil &&
+		plan.InterfaceSignature() == activePlan.InterfaceSignature() &&
+		plan.tailnetIdentity == activePlan.tailnetIdentity &&
+		supportsHotReload(plan.raw, plan.tailnetIdentity != [32]byte{}) &&
+		supportsHotReload(activePlan.raw, activePlan.tailnetIdentity != [32]byte{})
+}
+
+func (plan *Plan) Reconfigure() error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if !plan.canReconfigure() {
+		return errors.New("configuration requires a new VPN interface")
+	}
+	raw, keepTailnet := plan.reloadConfig()
+	cfg, err := parsePlan(raw)
+	if err != nil {
+		return errors.New("mihomo rejected the routing update")
+	}
+	old := activeConfig
+	if keepTailnet {
+		liveProxy := old.Proxies[tailnetProxy]
+		cfg.Proxies[tailnetProxy] = liveProxy
+		globalMembers := cfg.Providers[provider.ReservedName].Proxies()
+		for i, member := range globalMembers {
+			if member.Name() == tailnetProxy {
+				globalMembers[i] = liveProxy
+			}
+		}
+	}
+	executor.ApplyConfig(cfg, true)
+	activeConfig, activePlan = cfg, plan
+	retireConfig(old, keepTailnet)
+	return nil
+}
+
 func Stop() {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -132,19 +180,25 @@ func stopLocked() {
 		_ = connection.Close()
 		return true
 	})
-	for _, proxy := range activeConfig.Proxies {
-		_ = proxy.Close()
-	}
-	for _, provider := range activeConfig.Providers {
-		closeProvider(provider)
-	}
-	for _, provider := range activeConfig.RuleProviders {
-		closeProvider(provider)
-	}
-	activeConfig = nil
+	retireConfig(activeConfig, false)
+	activeConfig, activePlan = nil, nil
 	tunnel.UpdateProxies(nil, nil)
 	tunnel.UpdateRules(nil, nil, nil)
 	activeSocketProtector.Store(nil)
+}
+
+func retireConfig(cfg *config.Config, keepTailnet bool) {
+	for name, proxy := range cfg.Proxies {
+		if !keepTailnet || name != tailnetProxy {
+			_ = proxy.Close()
+		}
+	}
+	for _, provider := range cfg.Providers {
+		closeProvider(provider)
+	}
+	for _, provider := range cfg.RuleProviders {
+		closeProvider(provider)
+	}
 }
 
 func closeProvider(provider P.Provider) {

@@ -256,6 +256,55 @@ func (plan *Plan) limitPublicIPv6(keepTailnet bool) {
 	raw.DNS.FakeIPRange6 = ""
 }
 
+func supportsHotReload(raw *config.RawConfig, hasManagedTailnet bool) bool {
+	if len(raw.ProxyProvider) > 0 {
+		return false
+	}
+	for _, proxy := range raw.Proxy {
+		kind, _ := proxy["type"].(string)
+		switch strings.ToLower(kind) {
+		case "tailscale", "easytier":
+			if !hasManagedTailnet || proxy["name"] != tailnetProxy {
+				return false
+			}
+		}
+	}
+	if !hasManagedTailnet {
+		return true
+	}
+	for _, group := range raw.ProxyGroup {
+		for _, key := range []string{"include-all", "include-all-proxies"} {
+			if enabled, _ := group[key].(bool); enabled {
+				return false
+			}
+		}
+		if entries, ok := group["proxies"].([]any); ok {
+			for _, entry := range entries {
+				if entry == tailnetProxy {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (plan *Plan) reloadConfig() (*config.RawConfig, bool) {
+	if plan.tailnetIdentity == [32]byte{} {
+		return plan.raw, false
+	}
+	raw := *plan.raw
+	raw.Proxy = slices.Clone(raw.Proxy)
+	for i, proxy := range raw.Proxy {
+		if proxy["name"] == tailnetProxy {
+			// Keep the live tsnet node and DNS registration through a candidate parse.
+			raw.Proxy[i] = map[string]any{"name": tailnetProxy, "type": "direct", "udp": true}
+			return &raw, true
+		}
+	}
+	return &raw, false
+}
+
 func (plan *Plan) InterfaceSignature() string {
 	return plan.Routes() + "|" + plan.SearchDomains()
 }

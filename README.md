@@ -45,9 +45,13 @@ if (proxyEnabled || tailnetEnabled) {
 }
 ```
 
-两个开关都关时调用 `FusionVpn.stop()`。切换模式时传入新的配置。服务会重建 VPN 接口，已有的连接可能中断。宿主可以收集 `FusionVpn.state`。其中 `Running` 表示 Android VPN 已准备好，内嵌 Tailscale 节点在首次匹配连接或 DNS 查询时开始登录。
+两个开关都关时调用 `FusionVpn.stop()`。切换模式或更新订阅时传入新的配置。路由和搜索域相同、Tailnet 设置相同且节点支持热更新时，库会复用 Android VPN 接口。配置含代理节点订阅提供者或其他有状态组网节点时，更新会重建接口，已有连接可能中断。
 
-首次加入 Headscale 时传入预授权密钥。密钥通过内存传递，节点状态保存在宿主应用的私有目录，之后可使用同一协调服务器 URL 和设备名省略密钥。子网需先在 Headscale 批准，再将对应网段列入 `subnetRoutes`。可用 `dnsSuffix` 指定 Headscale 的 MagicDNS 域名。仅组网时，公网 DNS 查询交给启动时所选底层网络的 DNS。应用自带 DoH 或 Android 严格私人 DNS 的行为需要在目标设备上单独验证。
+宿主可以收集 `FusionVpn.state`。其中 `Running` 表示 Android VPN 已准备好，内嵌 Tailscale 节点在首次匹配连接或 DNS 查询时开始登录。`UpdateFailed` 表示热更新失败，旧配置仍运行。`Revoked` 表示 Android 撤销了 VPN 权限。
+
+首次加入 Headscale 时传入预授权密钥。密钥通过内存传递，节点状态保存在宿主应用的私有目录，之后可使用同一协调服务器 URL 和设备名省略密钥。子网需先在 Headscale 批准，再将对应网段列入 `subnetRoutes`。可用 `dnsSuffix` 指定 Headscale 的 MagicDNS 域名。Headscale 协调服务器域名固定由当前底层网络的 DNS 解析。底层网络切换时，库同步 DNS、网卡和网关。应用自带 DoH 或 Android 严格私人 DNS 的行为需要在目标设备上单独验证。
+
+代理配置显式设为 `ipv6: false` 时，公网 IPv6 仍由 VPN 接管并拒绝，避免流量绕过代理。融合模式下，Tailnet 的 IPv6 网段和 MagicDNS AAAA 查询仍可用。
 
 当前接入范围是手机主动访问组网设备和服务，子网路由由宿主显式指定。手机端服务入站、Exit Node、设备管理和 Always-on VPN 不在这个库版本的功能范围内。
 

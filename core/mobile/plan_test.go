@@ -124,3 +124,83 @@ func TestTailnetRejectsDefaultRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestControlHostPinnedWithoutDNSSuffix(t *testing.T) {
+	tailnet := testTailnet()
+	tailnet.Domain = ""
+	yaml := `dns:
+  enable: true
+  nameserver: [system://]
+  proxy-server-nameserver: ['tls://9.9.9.9']
+  proxy-server-nameserver-policy:
+    '+.example.org': 'tls://9.9.9.9'
+`
+	plan := buildTestPlan(t, &yaml, tailnet)
+	policy := plan.raw.DNS.ProxyServerNameserverPolicy
+	if got, _ := policy.Get("headscale.example.org"); got != "system://" {
+		t.Errorf("coordinator DNS target = %v", got)
+	}
+	if got, _ := policy.Get("+.example.org"); got != "tls://9.9.9.9" {
+		t.Errorf("unrelated DNS policy changed: %v", got)
+	}
+	if plan.SearchDomains() != "" {
+		t.Error("coordinator DNS unexpectedly added a search domain")
+	}
+}
+
+func TestIPv4OnlyProxyDoesNotBypassVPNWithIPv6(t *testing.T) {
+	yaml := "ipv6: false\nmode: direct"
+	for _, tailnet := range []*tailnetSettings{nil, testTailnet()} {
+		plan := buildTestPlan(t, &yaml, tailnet)
+		if !slices.Contains(strings.Split(plan.Routes(), ","), "::/0") {
+			t.Fatal("an IPv4-only profile left public IPv6 outside the VPN")
+		}
+		const reject = "IP-CIDR6,::/0,REJECT,no-resolve"
+		rejectedAt := slices.Index(plan.raw.Rule, reject)
+		if rejectedAt < 0 || plan.raw.Rule[len(plan.raw.Rule)-1] != "MATCH,DIRECT" {
+			t.Fatalf("missing IPv6 rejection before direct fallback: %v", plan.raw.Rule)
+		}
+		if tailnet == nil && plan.raw.IPv6 {
+			t.Fatal("proxy-only mode enabled IPv6 against the profile setting")
+		}
+		if tailnet != nil {
+			v6Tailnet := slices.Index(plan.raw.Rule, "IP-CIDR6,fd7a:115c:a1e0::/48,"+tailnetProxy+",no-resolve")
+			if v6Tailnet < 0 || v6Tailnet >= rejectedAt || !plan.raw.DNS.IPv6 {
+				t.Fatalf("tailnet IPv6 was blocked or lost its AAAA records: %v", plan.raw.Rule)
+			}
+		}
+	}
+}
+
+func TestReloadCandidateDoesNotOverwriteLiveTailnetRegistration(t *testing.T) {
+	C.SetHomeDir(t.TempDir())
+	plan := buildTestPlan(t, nil, testTailnet())
+	original, err := config.ParseRawConfig(plan.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Proxies[tailnetProxy].Close()
+	if original.Proxies[tailnetProxy].Type() != C.Tailscale {
+		t.Fatal("managed outbound is not a Tailscale adapter")
+	}
+
+	candidate, keepTailnet := plan.reloadConfig()
+	if !keepTailnet || plan.raw.Proxy[0]["type"] != "tailscale" {
+		t.Fatal("candidate did not preserve the live plan")
+	}
+	candidate.Rule = append(candidate.Rule, "MATCH,nonexistent-outbound")
+	if _, err := config.ParseRawConfig(candidate); err == nil {
+		t.Fatal("invalid candidate was accepted")
+	}
+	candidate.Rule = plan.raw.Rule
+	cfg, err := config.ParseRawConfig(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxies[tailnetProxy].Type() != C.Direct {
+		t.Fatal("candidate parsed a new Tailscale node")
+	}
+	for _, proxy := range cfg.Proxies {
+		_ = proxy.Close()
+	}
+}

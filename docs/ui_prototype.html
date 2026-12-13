@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TunnelFusion 客户端高保真交互设计稿</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --stage-bg: #ECEFF4;
+      --stage-card: #FFFFFF;
+      --stage-border: #D8DEE9;
+      --stage-ink: #14181F;
+      --stage-muted: #5E6775;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --stage-bg: #0B0E13;
+        --stage-card: #151922;
+        --stage-border: #262D3B;
+        --stage-ink: #EDF0F6;
+        --stage-muted: #8C95A6;
+      }
+    }
+    .tf-device[data-mode="light"] {
+      --tf-bg: #F5F6F8;
+      --tf-surface: #FFFFFF;
+      --tf-subtle: #EBEEF3;
+      --tf-line: #DFE3EC;
+      --tf-ink: #14181F;
+      --tf-muted: #636B78;
+      --tf-proxy: #1D5BFF;
+      --tf-proxy-soft: rgba(29, 91, 255, 0.09);
+      --tf-mesh: #0D9488;
+      --tf-mesh-soft: rgba(13, 148, 136, 0.10);
+      --tf-warn: #B45309;
+      --tf-warn-soft: rgba(180, 83, 9, 0.10);
+      --tf-fault: #DC2626;
+      --tf-fault-soft: rgba(220, 38, 38, 0.09);
+    }
+    .tf-device[data-mode="dark"] {
+      --tf-bg: #12151B;
+      --tf-surface: #1A1F28;
+      --tf-subtle: #232936;
+      --tf-line: #2A3140;
+      --tf-ink: #EDF0F6;
+      --tf-muted: #8C95A6;
+      --tf-proxy: #4D82FF;
+      --tf-proxy-soft: rgba(77, 130, 255, 0.15);
+      --tf-mesh: #2DD4BF;
+      --tf-mesh-soft: rgba(45, 212, 191, 0.14);
+      --tf-warn: #F59E0B;
+      --tf-warn-soft: rgba(245, 158, 11, 0.15);
+      --tf-fault: #F87171;
+      --tf-fault-soft: rgba(248, 113, 113, 0.15);
+    }
+    body {
+      background: var(--stage-bg);
+      color: var(--stage-ink);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .tf-num {
+      font-variant-numeric: tabular-nums;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .conduit-path {
+        transition: stroke 220ms ease, stroke-opacity 220ms ease;
+      }
+      .sheet-enter {
+        animation: sheetUp 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      @keyframes sheetUp {
+        from { transform: translateY(18px); opacity: 0; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+    }
+  </style>
+</head>
+<body class="antialiased m-0 p-3 sm:p-6">
+  <div class="max-w-4xl mx-auto space-y-5">
+    <!-- Quiet Studio Toolbar -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b text-xs" style="border-color: var(--stage-border);">
+      <div class="flex items-center gap-3">
+        <span class="text-sm font-semibold">TunnelFusion</span>
+        <span style="color: var(--stage-muted);">双路信号合流移动端交互设计稿（供 Jetpack Compose 实现对照）</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button onclick="toggleDeviceTheme()" id="theme-btn" class="px-2.5 py-1 rounded-md border font-medium" style="background: var(--stage-card); border-color: var(--stage-border);">
+          外观：浅色机身
+        </button>
+        <button onclick="cycleFault()" id="fault-btn" class="px-2.5 py-1 rounded-md border" style="background: var(--stage-card); border-color: var(--stage-border); color: var(--stage-muted);">
+          场景：正常运行
+        </button>
+        <button onclick="toggleInspector()" id="insp-btn" class="px-2.5 py-1 rounded-md border" style="background: var(--stage-card); border-color: var(--stage-border); color: var(--stage-muted);">
+          查看底层参数
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Stage -->
+    <div class="flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6">
+      <!-- Android Phone Chassis -->
+      <div id="phone-root" data-mode="light" class="tf-device relative w-full max-w-[392px] rounded-[34px] border-[3px] overflow-hidden shadow-xl flex flex-col" style="background: var(--tf-bg); border-color: var(--tf-line); color: var(--tf-ink);">
+        
+        <!-- Android System Bar -->
+        <div class="px-6 pt-3 pb-1.5 flex items-center justify-between text-xs tf-num" style="color: var(--tf-muted);">
+          <span class="font-medium">18:42</span>
+          <div class="flex items-center gap-2.5">
+            <span id="sys-vpn-pill" class="px-1.5 py-0.5 rounded text-xs font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">VPN</span>
+            <span>wlan0</span>
+            <span>92%</span>
+          </div>
+        </div>
+
+        <!-- App Header -->
+        <header class="px-5 pt-2 pb-3 flex items-baseline justify-between">
+          <div>
+            <h1 id="header-title" class="text-lg font-semibold tracking-tight">隧道总览</h1>
+          </div>
+          <div class="flex items-center gap-3 text-xs">
+            <span id="header-status-dot" class="inline-flex items-center gap-1.5 font-medium" style="color: var(--tf-muted);">
+              <span id="status-led" class="w-2 h-2 rounded-full"></span>
+              <span id="status-text">双路合流中</span>
+            </span>
+            <button onclick="openSheet('logs')" class="px-2.5 py-1 rounded-full font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">
+              诊断
+            </button>
+          </div>
+        </header>
+
+        <!-- Scrollable Viewport -->
+        <main id="viewport" class="px-5 pb-4 flex-1 min-h-[548px] max-h-[588px] overflow-y-auto no-scrollbar">
+          <!-- Screen injected here -->
+        </main>
+
+        <!-- Bottom Navigation -->
+        <nav class="grid grid-cols-4 px-2 py-2 border-t text-xs" style="background: var(--tf-surface); border-color: var(--tf-line);">
+          <button onclick="setTab('home')" id="tab-home" class="py-1.5 rounded-xl flex flex-col items-center gap-1 font-medium">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h5l3 5 3-5h5"/><path d="M12 11v9"/><circle cx="12" cy="20" r="1.5"/></svg>
+            <span>总览</span>
+          </button>
+          <button onclick="setTab('proxy')" id="tab-proxy" class="py-1.5 rounded-xl flex flex-col items-center gap-1 font-medium">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+            <span>代理</span>
+          </button>
+          <button onclick="setTab('mesh')" id="tab-mesh" class="py-1.5 rounded-xl flex flex-col items-center gap-1 font-medium">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 8.2 10.8 15.8"/><path d="M15.7 8.2 13.2 15.8"/><path d="M8.5 7h7"/></svg>
+            <span>组网</span>
+          </button>
+          <button onclick="setTab('settings')" id="tab-settings" class="py-1.5 rounded-xl flex flex-col items-center gap-1 font-medium">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/></svg>
+            <span>设置</span>
+          </button>
+        </nav>
+
+        <!-- In-Phone Bottom Sheet -->
+        <div id="sheet-overlay" class="hidden absolute inset-0 z-30 flex flex-col justify-end" style="background: rgba(10, 14, 20, 0.48);">
+          <div class="sheet-enter rounded-t-[26px] p-5 space-y-4 max-h-[84%] overflow-y-auto border-t" style="background: var(--tf-surface); border-color: var(--tf-line);">
+            <div class="flex items-center justify-between">
+              <h2 id="sheet-title" class="text-base font-semibold">设置</h2>
+              <button onclick="closeSheet()" class="px-2.5 py-1 rounded-full text-xs font-medium" style="background: var(--tf-subtle); color: var(--tf-muted);">收起</button>
+            </div>
+            <div id="sheet-content" class="text-xs space-y-3.5"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Optional Collapsible SDK Inspector -->
+      <aside id="inspector-panel" class="hidden w-full lg:w-80 space-y-3 text-xs">
+        <div class="p-4 rounded-xl border space-y-2.5" style="background: var(--stage-card); border-color: var(--stage-border);">
+          <div class="font-semibold">设计色彩与信息编码</div>
+          <div class="space-y-1.5" style="color: var(--stage-muted);">
+            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full" style="background:#1D5BFF"></span><span>钴蓝 `#1D5BFF`：公网代理规则与出站节点</span></div>
+            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full" style="background:#0D9488"></span><span>青色 `#0D9488`：Tailnet 内网节点与子网路由</span></div>
+            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-gray-400"></span><span>中性灰：绕过隧道直通系统物理网卡</span></div>
+          </div>
+        </div>
+        <div class="p-4 rounded-xl border space-y-2" style="background: var(--stage-card); border-color: var(--stage-border);">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold">FusionVpn SDK 调用载荷</span>
+            <span id="sdk-state-label" class="font-mono" style="color: var(--stage-muted);"></span>
+          </div>
+          <pre id="sdk-json" class="p-3 rounded-lg border font-mono overflow-x-auto whitespace-pre-wrap" style="background: var(--stage-bg); border-color: var(--stage-border);"></pre>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const app = {
+      deviceTheme: 'light',
+      showInspector: false,
+      tab: 'home',
+      proxyView: 'nodes', // nodes | profiles | streams
+      proxyOn: true,
+      meshOn: true,
+      fault: 'none', // none | revoked | update_failed | key_expired
+      routingMode: 'rule', // rule | global | direct
+      activeGroup: '主力出口',
+      groupChoice: {
+        '主力出口': '香港 Hysteria2 01',
+        '流媒体服务': '新加坡 VLESS 02',
+        '开发与 AI': '东京 Trojan 01',
+      },
+      activeProfile: '主力机场订阅',
+      profiles: [
+        { name: '主力机场订阅', source: '远程订阅', updated: '10 分钟前', usedGB: 42.8, totalGB: 200, expire: '2027-03-01', rules: 1420 },
+        { name: '自建香港节点', source: '本地文件', updated: '3 天前', usedGB: null, totalGB: null, expire: '长期有效', rules: 56 },
+      ],
+      nodes: [
+        { name: '自动选优', proto: 'URLTest', ms: 22, udp: true },
+        { name: '香港 Hysteria2 01', proto: 'Hysteria2', ms: 22, udp: true },
+        { name: '新加坡 VLESS 02', proto: 'VLESS', ms: 46, udp: true },
+        { name: '东京 Trojan 01', proto: 'Trojan', ms: 59, udp: true },
+        { name: '美西圣何塞 01', proto: 'Trojan', ms: 148, udp: true },
+      ],
+      mesh: {
+        controlUrl: 'https://headscale.example.org',
+        hostname: 'pixel-9',
+        ip4: '100.64.0.18',
+        ip6: 'fd7a:115c:a1e0::12',
+        dnsSuffix: 'home.example.org',
+        remembered: true,
+        authKey: '',
+        subnets: ['192.168.80.0/24'],
+      },
+      peers: [
+        { name: 'synology-nas', ip: '100.64.0.2', sys: 'Linux', online: true, direct: true, relay: '', ms: 4, advertised: ['192.168.80.0/24'] },
+        { name: 'mac-studio', ip: '100.64.0.5', sys: 'macOS', online: true, direct: true, relay: '', ms: 6, advertised: [] },
+        { name: 'office-router', ip: '100.64.0.9', sys: 'OpenWrt', online: true, direct: false, relay: '东京中继', ms: 47, advertised: ['10.10.0.0/16'] },
+        { name: 'ipad-mini', ip: '100.64.0.14', sys: 'iOS', online: false, direct: false, relay: '', ms: null, advertised: [] },
+      ],
+      streams: [
+        { target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
+        { target: '192.168.80.1:80', kind: 'mesh', rule: '内网子网 192.168.80.0/24', via: '私有组网子网', bytes: '420 KB' },
+        { target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
+        { target: 'bilibili.com:443', kind: 'direct', rule: '国内流量直连', via: '物理网卡 wlan0', bytes: '12.1 MB' },
+      ],
+      prefs: {
+        appSplitMode: '绕过已选应用',
+        bypassedApps: ['微信', '招商银行', 'Android Auto'],
+        ipv6Mode: '遵循订阅（禁用时自动拦截公网 IPv6）',
+        prewarmMesh: true,
+        mtu: 1500,
+      }
+    };
+
+    function toggleDeviceTheme() {
+      app.deviceTheme = app.deviceTheme === 'light' ? 'dark' : 'light';
+      document.getElementById('phone-root').setAttribute('data-mode', app.deviceTheme);
+      document.getElementById('theme-btn').textContent = app.deviceTheme === 'light' ? '外观：浅色机身' : '外观：深色机身';
+      render();
+    }
+
+    function toggleInspector() {
+      app.showInspector = !app.showInspector;
+      document.getElementById('inspector-panel').classList.toggle('hidden', !app.showInspector);
+      document.getElementById('insp-btn').textContent = app.showInspector ? '隐藏底层参数' : '查看底层参数';
+    }
+
+    function cycleFault() {
+      const order = ['none', 'revoked', 'update_failed', 'key_expired'];
+      const labels = {
+        none: '场景：正常运行',
+        revoked: '场景：系统抢占断开',
+        update_failed: '场景：热更新回滚保活',
+        key_expired: '场景：组网密钥过期',
+      };
+      app.fault = order[(order.indexOf(app.fault) + 1) % order.length];
+      if (app.fault === 'revoked') {
+        app.proxyOn = false;
+        app.meshOn = false;
+      } else if (app.fault === 'update_failed' || app.fault === 'key_expired') {
+        app.proxyOn = true;
+        app.meshOn = true;
+      }
+      document.getElementById('fault-btn').textContent = labels[app.fault];
+      render();
+    }
+
+    function setTab(t) {
+      app.tab = t;
+      const titles = { home: '隧道总览', proxy: '公网代理', mesh: '私有组网', settings: '应用设置' };
+      document.getElementById('header-title').textContent = titles[t];
+      render();
+    }
+
+    function flipChannel(ch) {
+      if (app.fault === 'revoked' || app.fault === 'update_failed') app.fault = 'none';
+      if (ch === 'proxy') app.proxyOn = !app.proxyOn;
+      if (ch === 'mesh') app.meshOn = !app.meshOn;
+      if (ch === 'off') { app.proxyOn = false; app.meshOn = false; }
+      document.getElementById('fault-btn').textContent = '场景：正常运行';
+      render();
+    }
+
+    function statusSummary() {
+      if (app.fault === 'revoked') return { text: 'VPN 已被抢占', sdk: 'TunnelState.Revoked', color: 'var(--tf-fault)', active: false };
+      if (app.fault === 'update_failed') return { text: '已回退原连接', sdk: 'TunnelState.UpdateFailed', color: 'var(--tf-warn)', active: true };
+      if (app.proxyOn && app.meshOn) return { text: '双路合流中', sdk: 'Running(PROXY_AND_TAILNET)', color: 'var(--tf-mesh)', active: true };
+      if (app.proxyOn) return { text: '仅公网代理', sdk: 'Running(PROXY)', color: 'var(--tf-proxy)', active: true };
+      if (app.meshOn) return { text: '仅私有组网', sdk: 'Running(TAILNET)', color: 'var(--tf-mesh)', active: true };
+      return { text: '隧道已关闭', sdk: 'TunnelState.Stopped', color: 'var(--tf-muted)', active: false };
+    }
+
+    function renderHome() {
+      const st = statusSummary();
+      const meshStroke = app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-line)';
+      const proxyStroke = app.proxyOn ? 'var(--tf-proxy)' : 'var(--tf-line)';
+      const trunkStroke = st.active ? (app.meshOn && app.proxyOn ? 'var(--tf-ink)' : (app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-proxy)')) : 'var(--tf-line)';
+
+      let notice = '';
+      if (app.fault === 'revoked') {
+        notice = `
+          <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-fault-soft); color: var(--tf-fault);">
+            <div class="text-xs leading-relaxed">其他 VPN 应用接管了系统连接，当前隧道已断开。重新打开任意通路即可恢复。</div>
+          </div>`;
+      } else if (app.fault === 'update_failed') {
+        notice = `
+          <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-warn-soft); color: var(--tf-warn);">
+            <div class="text-xs leading-relaxed">新订阅配置存在语法错误，已自动维持原有隧道连接不断开。</div>
+          </div>`;
+      } else if (app.fault === 'key_expired' && app.meshOn) {
+        notice = `
+          <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-warn-soft);">
+            <div class="text-xs leading-relaxed" style="color: var(--tf-warn);">组网预授权密钥已失效，内网设备暂不可达；公网代理仍正常转发。</div>
+            <button onclick="openSheet('meshConfig')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold" style="background: var(--tf-surface); color: var(--tf-ink);">更换密钥</button>
+          </div>`;
+      }
+
+      const activeRuleDesc = !st.active
+        ? '系统 VPN 未启用，所有应用直接通过物理网卡联网'
+        : (app.meshOn && app.proxyOn)
+          ? '内网地址与域名优先走组网，其余流量按订阅规则分流'
+          : app.meshOn
+            ? '仅拦截内网网段与组网域名，日常公网流量直通物理网卡'
+            : '接管全局流量，按当前订阅规则与所选节点转发';
+
+      return `
+        ${notice}
+        <!-- Hero Control Surface: Dual-Conduit Signal Patch -->
+        <section class="rounded-[24px] p-4 border" style="background: var(--tf-surface); border-color: var(--tf-line);">
+          <div class="grid grid-cols-2 gap-3">
+            <!-- Mesh Channel Switch (Priority 1) -->
+            <button onclick="flipChannel('mesh')" class="text-left p-3.5 rounded-2xl border transition-colors" style="background: ${app.meshOn ? 'var(--tf-mesh-soft)' : 'var(--tf-bg)'}; border-color: ${app.meshOn ? 'var(--tf-mesh)' : 'transparent'};">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold" style="color: ${app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-muted)'};">私有组网</span>
+                <span class="w-8 h-4 rounded-full p-0.5 flex items-center transition-all" style="background: ${app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-line)'}; justify-content: ${app.meshOn ? 'flex-end' : 'flex-start'};">
+                  <span class="w-3 h-3 rounded-full bg-white"></span>
+                </span>
+              </div>
+              <div class="text-sm font-semibold mt-2 truncate">${app.mesh.hostname}</div>
+              <div class="text-xs tf-num mt-0.5" style="color: var(--tf-muted);">${app.meshOn ? app.mesh.ip4 : '已停用'}</div>
+            </button>
+
+            <!-- Proxy Channel Switch -->
+            <button onclick="flipChannel('proxy')" class="text-left p-3.5 rounded-2xl border transition-colors" style="background: ${app.proxyOn ? 'var(--tf-proxy-soft)' : 'var(--tf-bg)'}; border-color: ${app.proxyOn ? 'var(--tf-proxy)' : 'transparent'};">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold" style="color: ${app.proxyOn ? 'var(--tf-proxy)' : 'var(--tf-muted)'};">公网代理</span>
+                <span class="w-8 h-4 rounded-full p-0.5 flex items-center transition-all" style="background: ${app.proxyOn ? 'var(--tf-proxy)' : 'var(--tf-line)'}; justify-content: ${app.proxyOn ? 'flex-end' : 'flex-start'};">
+                  <span class="w-3 h-3 rounded-full bg-white"></span>
+                </span>
+              </div>
+              <div class="text-sm font-semibold mt-2 truncate">${app.groupChoice['主力出口']}</div>
+              <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.proxyOn ? (app.routingMode === 'rule' ? '按规则分流' : app.routingMode === 'global' ? '全局代理' : '全局直连') : '已停用'}</div>
+            </button>
+          </div>
+
+          <!-- Live Dual-to-Single Conduit Schematic -->
+          <div class="my-3">
+            <svg viewBox="0 0 320 68" class="w-full h-16">
+              <path class="conduit-path" d="M 76 4 C 76 32, 154 22, 154 46" fill="none" stroke="${meshStroke}" stroke-width="${app.meshOn ? '2.75' : '1.5'}" stroke-linecap="round" />
+              <path class="conduit-path" d="M 244 4 C 244 32, 166 22, 166 46" fill="none" stroke="${proxyStroke}" stroke-width="${app.proxyOn ? '2.75' : '1.5'}" stroke-linecap="round" ${!app.proxyOn && app.meshOn ? 'stroke-dasharray="3 3"' : ''} />
+              <line class="conduit-path" x1="160" y1="44" x2="160" y2="64" stroke="${trunkStroke}" stroke-width="${st.active ? '3.5' : '1.5'}" stroke-linecap="round" />
+              <circle cx="160" cy="44" r="4.5" fill="${trunkStroke}" />
+              <text x="16" y="26" font-size="12" fill="var(--tf-muted)">${app.meshOn ? '优先匹配内网' : ''}</text>
+              <text x="218" y="26" font-size="12" fill="var(--tf-muted)">${app.proxyOn ? '规则分流' : (app.meshOn ? '公网旁路直连' : '')}</text>
+            </svg>
+          </div>
+
+          <!-- Trunk Readout -->
+          <div class="pt-3 border-t flex items-center justify-between" style="border-color: var(--tf-line);">
+            <div class="flex items-baseline gap-4 tf-num">
+              <div>
+                <span class="text-xs" style="color: var(--tf-muted);">下行 </span>
+                <span class="text-sm font-semibold">${st.active ? '4.8 MB/s' : '0 B/s'}</span>
+              </div>
+              <div>
+                <span class="text-xs" style="color: var(--tf-muted);">上行 </span>
+                <span class="text-sm font-semibold">${st.active ? '620 KB/s' : '0 B/s'}</span>
+              </div>
+            </div>
+            ${st.active
+              ? `<button onclick="flipChannel('off')" class="px-3 py-1 rounded-full text-xs font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">全部断开</button>`
+              : `<span class="text-xs" style="color: var(--tf-muted);">点击上方任一通路启动</span>`
+            }
+          </div>
+        </section>
+
+        <p class="text-xs mt-2.5 px-1 leading-relaxed" style="color: var(--tf-muted);">${activeRuleDesc}</p>
+
+        <!-- Flush Hairline Status Rows -->
+        <section class="mt-5 divide-y border-t border-b text-xs" style="border-color: var(--tf-line);">
+          <div class="py-3.5 flex items-center justify-between gap-3">
+            <div>
+              <div style="color: var(--tf-muted);">当前代理订阅</div>
+              <div class="text-sm font-medium mt-0.5">${app.activeProfile}</div>
+            </div>
+            <div class="text-right">
+              <div class="tf-num font-medium" style="color: var(--tf-proxy);">已用 42.8 / 200 GB</div>
+              <button onclick="app.proxyView='profiles';setTab('proxy')" class="mt-0.5 font-medium" style="color: var(--tf-muted);">更换订阅</button>
+            </div>
+          </div>
+
+          <div class="py-3.5 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div style="color: var(--tf-muted);">本机内网域名与子网</div>
+              <div class="text-sm font-medium tf-num mt-0.5 truncate">${app.mesh.hostname}.${app.mesh.dnsSuffix}</div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="tf-num font-medium" style="color: var(--tf-mesh);">${app.mesh.subnets.length} 个已接管子网</div>
+              <button onclick="openSheet('meshConfig')" class="mt-0.5 font-medium" style="color: var(--tf-muted);">接入设置</button>
+            </div>
+          </div>
+
+          <div onclick="app.proxyView='streams';setTab('proxy')" class="py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <div style="color: var(--tf-muted);">实时活跃连接</div>
+              <div class="text-sm font-medium mt-0.5">${st.active ? '2 条内网连接，2 条公网连接' : '当前无活跃连接'}</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full font-medium tf-num" style="background: var(--tf-subtle);">${st.active ? app.streams.length : 0}</span>
+          </div>
+        </section>
+      `;
+    }
+
+    function renderProxy() {
+      const views = [
+        { id: 'nodes', name: '策略与节点' },
+        { id: 'profiles', name: '订阅源' },
+        { id: 'streams', name: '连接明细' },
+      ];
+
+      let body = '';
+      if (app.proxyView === 'nodes') {
+        const groups = Object.keys(app.groupChoice);
+        body = `
+          <div class="mt-4 flex items-center justify-between text-xs">
+            <span style="color: var(--tf-muted);">转发模式</span>
+            <div class="inline-flex p-0.5 rounded-full" style="background: var(--tf-subtle);">
+              ${[
+                { k: 'rule', label: '规则分流' },
+                { k: 'global', label: '全局代理' },
+                { k: 'direct', label: '全局直连' },
+              ].map(m => `
+                <button onclick="app.routingMode='${m.k}';render()" class="px-3 py-1 rounded-full font-medium transition-colors" style="${app.routingMode === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
+              `).join('')}
+            </div>
+          </div>
+          ${app.meshOn && app.routingMode !== 'rule' ? `<p class="mt-2 text-xs leading-relaxed" style="color: var(--tf-mesh);">私有组网开启期间，内网设备与子网始终优先直通组网，不受${app.routingMode === 'global' ? '全局代理' : '全局直连'}影响。</p>` : ''}
+
+          <div class="mt-4 flex items-center justify-between gap-2">
+            <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
+              ${groups.map(g => `
+                <button onclick="app.activeGroup='${g}';render()" class="px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap" style="${app.activeGroup === g ? 'background: var(--tf-proxy); color: #FFFFFF;' : 'background: var(--tf-subtle); color: var(--tf-muted);'}">${g}</button>
+              `).join('')}
+            </div>
+            <button onclick="pingNodes()" class="shrink-0 px-2.5 py-1.5 rounded-full text-xs font-medium" style="color: var(--tf-proxy);">测速</button>
+          </div>
+
+          <div class="mt-3 divide-y border-t border-b" style="border-color: var(--tf-line);">
+            ${app.nodes.map(n => {
+              const chosen = app.groupChoice[app.activeGroup] === n.name;
+              return `
+                <button onclick="app.groupChoice[app.activeGroup]='${n.name}';render()" class="w-full py-3 px-2 flex items-center justify-between text-left transition-colors" style="${chosen ? 'background: var(--tf-proxy-soft);' : ''}">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-1.5 h-5 rounded-full shrink-0" style="background: ${chosen ? 'var(--tf-proxy)' : 'transparent'};"></span>
+                    <div class="min-w-0">
+                      <div class="text-sm font-medium truncate">${n.name}</div>
+                      <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${n.proto}${n.udp ? '  支持 UDP' : ''}</div>
+                    </div>
+                  </div>
+                  <span class="text-xs font-medium tf-num shrink-0" style="color: ${n.ms < 90 ? 'var(--tf-mesh)' : 'var(--tf-warn)'};">${n.ms} ms</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else if (app.proxyView === 'profiles') {
+        body = `
+          <div class="mt-4 flex items-center justify-between text-xs">
+            <span style="color: var(--tf-muted);">导入的订阅会自动屏蔽本地监听端口</span>
+            <button onclick="openSheet('addProfile')" class="px-3 py-1.5 rounded-full font-medium text-white" style="background: var(--tf-proxy);">导入配置</button>
+          </div>
+          <div class="mt-3 divide-y border-t border-b" style="border-color: var(--tf-line);">
+            ${app.profiles.map(p => {
+              const active = app.activeProfile === p.name;
+              const pct = p.totalGB ? Math.round((p.usedGB / p.totalGB) * 100) : 0;
+              return `
+                <div onclick="app.activeProfile='${p.name}';render()" class="py-3.5 px-2 cursor-pointer space-y-2" style="${active ? 'background: var(--tf-proxy-soft);' : ''}">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                      <span class="w-2 h-2 rounded-full" style="background: ${active ? 'var(--tf-proxy)' : 'var(--tf-line)'};"></span>
+                      <span class="text-sm font-medium">${p.name}</span>
+                    </div>
+                    <span class="text-xs" style="color: var(--tf-muted);">${p.updated}更新</span>
+                  </div>
+                  ${p.totalGB ? `
+                    <div class="pl-4 space-y-1">
+                      <div class="h-1.5 rounded-full overflow-hidden" style="background: var(--tf-subtle);">
+                        <div class="h-full rounded-full" style="width: ${pct}%; background: var(--tf-proxy);"></div>
+                      </div>
+                      <div class="flex justify-between text-xs tf-num" style="color: var(--tf-muted);">
+                        <span>已用 ${p.usedGB} GB / ${p.totalGB} GB</span>
+                        <span>${p.expire} 到期</span>
+                      </div>
+                    </div>
+                  ` : `<div class="pl-4 text-xs" style="color: var(--tf-muted);">${p.source}，共 ${p.rules} 条分流规则</div>`}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else {
+        body = `
+          <div class="mt-4 flex items-center justify-between text-xs">
+            <span style="color: var(--tf-muted);">左侧色条区分内网组网、公网代理与直连</span>
+            <button onclick="app.streams=[];render()" class="font-medium" style="color: var(--tf-proxy);">清空连接</button>
+          </div>
+          ${app.streams.length === 0 ? `
+            <div class="py-12 text-center text-xs space-y-2" style="color: var(--tf-muted);">
+              <div>当前没有活跃连接</div>
+              <button onclick="resetStreams()" class="px-3 py-1.5 rounded-full font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">恢复示例连接</button>
+            </div>
+          ` : `
+            <div class="mt-3 divide-y border-t border-b" style="border-color: var(--tf-line);">
+              ${app.streams.map(s => {
+                const barColor = s.kind === 'mesh' ? 'var(--tf-mesh)' : s.kind === 'proxy' ? 'var(--tf-proxy)' : 'var(--tf-muted)';
+                return `
+                  <div class="py-3 flex items-center justify-between gap-3 text-xs">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="w-1 h-8 rounded-full shrink-0" style="background: ${barColor};"></span>
+                      <div class="min-w-0">
+                        <div class="font-medium tf-num truncate text-sm">${s.target}</div>
+                        <div class="mt-0.5 flex items-center gap-2" style="color: var(--tf-muted);">
+                          <span>${s.rule}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="text-right shrink-0">
+                      <div class="font-medium" style="color: ${barColor};">${s.via}</div>
+                      <div class="tf-num mt-0.5" style="color: var(--tf-muted);">${s.bytes}</div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        `;
+      }
+
+      return `
+        <div class="grid grid-cols-3 p-1 rounded-full text-xs" style="background: var(--tf-subtle);">
+          ${views.map(v => `
+            <button onclick="app.proxyView='${v.id}';render()" class="py-1.5 rounded-full font-medium transition-colors" style="${app.proxyView === v.id ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${v.name}</button>
+          `).join('')}
+        </div>
+        ${body}
+      `;
+    }
+
+    function renderMesh() {
+      return `
+        <section class="p-4 rounded-[22px] border space-y-3" style="background: var(--tf-surface); border-color: var(--tf-line);">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-base font-semibold">${app.mesh.hostname}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium" style="background: ${app.meshOn ? 'var(--tf-mesh-soft)' : 'var(--tf-subtle)'}; color: ${app.meshOn ? 'var(--tf-mesh)' : 'var(--tf-muted)'};">
+                  ${app.meshOn ? '已注册在线' : '未连接'}
+                </span>
+              </div>
+              <div class="text-xs mt-0.5 tf-num" style="color: var(--tf-muted);">${app.mesh.controlUrl}</div>
+            </div>
+            <button onclick="openSheet('meshConfig')" class="px-3 py-1.5 rounded-full text-xs font-medium" style="background: var(--tf-subtle);">接入设置</button>
+          </div>
+
+          <div class="pt-2.5 border-t grid grid-cols-2 gap-3 text-xs" style="border-color: var(--tf-line);">
+            <div>
+              <div style="color: var(--tf-muted);">本机组网 IPv4</div>
+              <div class="text-sm font-semibold tf-num mt-0.5">${app.mesh.ip4}</div>
+            </div>
+            <div>
+              <div style="color: var(--tf-muted);">内网域名后缀</div>
+              <div class="text-sm font-semibold mt-0.5 truncate">${app.mesh.dnsSuffix || '未启用'}</div>
+            </div>
+          </div>
+
+          <div class="pt-2.5 border-t space-y-1.5 text-xs" style="border-color: var(--tf-line);">
+            <div class="flex items-center justify-between">
+              <span style="color: var(--tf-muted);">本机已接管的局域网子网</span>
+              <button onclick="openSheet('meshConfig')" class="font-medium" style="color: var(--tf-mesh);">增删网段</button>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              ${app.mesh.subnets.length
+                ? app.mesh.subnets.map(r => `<span class="px-2.5 py-0.5 rounded-full tf-num font-medium" style="background: var(--tf-mesh-soft); color: var(--tf-mesh);">${r}</span>`).join('')
+                : `<span style="color: var(--tf-muted);">未配置额外子网，当前仅接管 100.64.0.0/10</span>`
+              }
+            </div>
+          </div>
+        </section>
+
+        <section class="mt-5">
+          <div class="flex items-baseline justify-between text-xs pb-2">
+            <span class="font-semibold text-sm">组网设备</span>
+            <span style="color: var(--tf-muted);">直连或中继路径实时刷新</span>
+          </div>
+
+          <div class="divide-y border-t border-b" style="border-color: var(--tf-line);">
+            ${app.peers.map(p => {
+              const missingSubnet = p.advertised.find(c => !app.mesh.subnets.includes(c));
+              return `
+                <div class="py-3.5 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="w-2 h-2 rounded-full shrink-0" style="background: ${p.online ? 'var(--tf-mesh)' : 'var(--tf-line)'};"></span>
+                      <div class="min-w-0">
+                        <div class="text-sm font-medium truncate">${p.name}</div>
+                        <div class="tf-num mt-0.5" style="color: var(--tf-muted);">${p.ip}  ${p.sys}</div>
+                      </div>
+                    </div>
+                    <div class="text-right shrink-0">
+                      ${p.online
+                        ? `<div class="font-medium" style="color: ${p.direct ? 'var(--tf-mesh)' : 'var(--tf-warn)'};">${p.direct ? '点对点直连' : p.relay}</div>
+                           <div class="tf-num mt-0.5" style="color: var(--tf-muted);">${p.ms} ms</div>`
+                        : `<div style="color: var(--tf-muted);">离线</div>`
+                      }
+                    </div>
+                  </div>
+                  ${p.advertised.length ? `
+                    <div class="pl-4 flex items-center justify-between gap-2 pt-1">
+                      <span class="tf-num" style="color: var(--tf-muted);">可转发子网 ${p.advertised.join(', ')}</span>
+                      ${missingSubnet
+                        ? `<button onclick="adoptRoute('${missingSubnet}')" class="px-2.5 py-1 rounded-full font-medium text-white" style="background: var(--tf-mesh);">接入此子网</button>`
+                        : `<span class="font-medium" style="color: var(--tf-mesh);">已接入本机</span>`
+                      }
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderSettings() {
+      return `
+        <div class="divide-y border-t border-b text-xs" style="border-color: var(--tf-line);">
+          <div class="py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium">分应用走隧道</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">${app.prefs.appSplitMode}（已选 ${app.prefs.bypassedApps.length} 个应用）</div>
+            </div>
+            <button onclick="openSheet('perApp')" class="px-3 py-1.5 rounded-full font-medium" style="background: var(--tf-subtle);">管理名单</button>
+          </div>
+
+          <div class="py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium">公网 IPv6 策略</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">${app.prefs.ipv6Mode}</div>
+            </div>
+            <button onclick="cycleIpv6Pref()" class="px-3 py-1.5 rounded-full font-medium" style="background: var(--tf-subtle);">切换</button>
+          </div>
+
+          <div class="py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium">启动后立即后台登录组网</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">省去首次访问内网域名时的握手等待</div>
+            </div>
+            <input type="checkbox" ${app.prefs.prewarmMesh ? 'checked' : ''} onchange="app.prefs.prewarmMesh=this.checked;render()" class="w-4 h-4 accent-[#0D9488]" />
+          </div>
+
+          <div class="py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium">局域网设备直连权限</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">Android 17 及以上直连同局域网设备所需</div>
+            </div>
+            <span class="font-medium" style="color: var(--tf-mesh);">已授权</span>
+          </div>
+
+          <div class="py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium">隧道 MTU</div>
+              <div class="mt-0.5" style="color: var(--tf-muted);">蜂窝网络丢包时可尝试调低至 1400</div>
+            </div>
+            <span class="tf-num font-medium">${app.prefs.mtu}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function pingNodes() {
+      app.nodes.forEach(n => { n.ms = Math.max(14, n.ms + Math.floor(Math.random() * 13) - 6); });
+      render();
+    }
+
+    function resetStreams() {
+      app.streams = [
+        { target: 'synology-nas.home.example.org:5001', kind: 'mesh', rule: '内网域名 home.example.org', via: '私有组网直连', bytes: '18.4 MB' },
+        { target: 'api.github.com:443', kind: 'proxy', rule: '规则匹配 github', via: '香港 Hysteria2 01', bytes: '3.2 MB' },
+      ];
+      render();
+    }
+
+    function adoptRoute(cidr) {
+      if (!app.mesh.subnets.includes(cidr)) {
+        app.mesh.subnets.push(cidr);
+        render();
+      }
+    }
+
+    function cycleIpv6Pref() {
+      const modes = ['遵循订阅（禁用时自动拦截公网 IPv6）', '强制关闭公网 IPv6（保留组网 IPv6）'];
+      app.prefs.ipv6Mode = modes[(modes.indexOf(app.prefs.ipv6Mode) + 1) % modes.length];
+      render();
+    }
+
+    function openSheet(kind) {
+      const overlay = document.getElementById('sheet-overlay');
+      const title = document.getElementById('sheet-title');
+      const content = document.getElementById('sheet-content');
+      overlay.classList.remove('hidden');
+
+      if (kind === 'meshConfig') {
+        title.textContent = '私有组网接入设置';
+        content.innerHTML = `
+          <div class="space-y-3">
+            <div>
+              <label class="block font-medium mb-1">协调服务器网址（必须为 HTTPS）</label>
+              <input id="f-url" type="text" value="${app.mesh.controlUrl}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+            </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-medium mb-1">本机名称（小写字母与数字）</label>
+                <input id="f-host" type="text" value="${app.mesh.hostname}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              </div>
+              <div>
+                <label class="block font-medium mb-1">内网域名后缀（选填）</label>
+                <input id="f-dns" type="text" value="${app.mesh.dnsSuffix}" placeholder="home.example.org" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              </div>
+            </div>
+            <div>
+              <label class="block font-medium mb-1">预授权密钥</label>
+              <input id="f-key" type="password" value="${app.mesh.authKey}" placeholder="${app.mesh.remembered ? '已记住此设备密钥，留空即可自动重连' : '请输入协调器签发的预授权密钥'}" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">要接管的子网网段（每行一个 CIDR）</label>
+              <textarea id="f-subnets" rows="2" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);">${app.mesh.subnets.join('\n')}</textarea>
+            </div>
+            <div class="pt-1 flex items-center justify-between">
+              <button onclick="app.mesh.remembered=false;openSheet('meshConfig')" class="font-medium" style="color: var(--tf-fault);">清除已保存的设备身份</button>
+              <button onclick="saveMeshSheet()" class="px-4 py-2 rounded-full font-medium text-white" style="background: var(--tf-mesh);">保存设置</button>
+            </div>
+          </div>
+        `;
+      } else if (kind === 'addProfile') {
+        title.textContent = '导入代理订阅';
+        content.innerHTML = `
+          <div class="space-y-3">
+            <div>
+              <label class="block font-medium mb-1">订阅名称</label>
+              <input id="p-name" type="text" placeholder="例如：备用节点订阅" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">订阅链接（或从本地选择 YAML 文件）</label>
+              <input id="p-url" type="text" placeholder="https://..." class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+            </div>
+            <p style="color: var(--tf-muted);">应用会自动关闭配置中的本地代理端口，仅通过系统 VPN 安全转发流量。</p>
+            <div class="flex justify-end">
+              <button onclick="saveProfileSheet()" class="px-4 py-2 rounded-full font-medium text-white" style="background: var(--tf-proxy);">下载并启用</button>
+            </div>
+          </div>
+        `;
+      } else if (kind === 'perApp') {
+        title.textContent = '绕过隧道的应用';
+        const candidates = ['微信', '招商银行', 'Android Auto', 'Chrome', 'Termius', '群晖管家'];
+        content.innerHTML = `
+          <div class="space-y-2">
+            <p style="color: var(--tf-muted);">勾选的应用不经过代理与组网，直接使用手机物理网络：</p>
+            <div class="divide-y border-t border-b" style="border-color: var(--tf-line);">
+              ${candidates.map(name => `
+                <label class="py-2.5 flex items-center justify-between cursor-pointer">
+                  <span class="font-medium">${name}</span>
+                  <input type="checkbox" ${app.prefs.bypassedApps.includes(name) ? 'checked' : ''} onchange="toggleAppBypass('${name}', this.checked)" class="w-4 h-4 accent-[#1D5BFF]" />
+                </label>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (kind === 'logs') {
+        title.textContent = '网络状态与实时日志';
+        content.innerHTML = `
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 gap-2 p-3 rounded-xl tf-num" style="background: var(--tf-bg);">
+              <div><span style="color: var(--tf-muted);">物理网卡：</span>wlan0</div>
+              <div><span style="color: var(--tf-muted);">系统 DNS：</span>192.168.1.1</div>
+            </div>
+            <div class="p-3 rounded-xl space-y-1.5 tf-num leading-relaxed" style="background: var(--tf-bg); color: var(--tf-muted);">
+              <div>18:41:02 物理网络就绪 wlan0，已刷新受保护系统 DNS</div>
+              <div style="color: var(--tf-mesh);">18:41:03 组网协调器已连接，点对点直连 synology-nas (4 ms)</div>
+              <div style="color: var(--tf-proxy);">18:41:09 api.github.com:443 命中规则 github，经香港 Hysteria2 01 转发</div>
+              ${app.fault === 'key_expired' ? `<div style="color: var(--tf-warn);">18:42:01 组网协调器返回密钥已过期，等待更换密钥</div>` : ''}
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function saveMeshSheet() {
+      const url = document.getElementById('f-url').value.trim();
+      const host = document.getElementById('f-host').value.trim().toLowerCase();
+      const dns = document.getElementById('f-dns').value.trim().toLowerCase();
+      const subnets = document.getElementById('f-subnets').value.split('\n').map(x => x.trim()).filter(Boolean);
+      if (!url.startsWith('https://')) {
+        alert('协调服务器网址必须以 https:// 开头');
+        return;
+      }
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) {
+        alert('设备名称只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
+        return;
+      }
+      if (subnets.some(r => r === '0.0.0.0/0' || r === '::/0')) {
+        alert('不能填入默认路由 0.0.0.0/0 或 ::/0，请填写具体的局域网网段（如 192.168.80.0/24）');
+        return;
+      }
+      app.mesh.controlUrl = url;
+      app.mesh.hostname = host;
+      app.mesh.dnsSuffix = dns;
+      app.mesh.subnets = subnets;
+      const keyVal = document.getElementById('f-key').value.trim();
+      if (keyVal) {
+        app.mesh.authKey = keyVal;
+        app.mesh.remembered = true;
+        if (app.fault === 'key_expired') app.fault = 'none';
+      }
+      closeSheet();
+      render();
+    }
+
+    function saveProfileSheet() {
+      const name = document.getElementById('p-name').value.trim() || '新导入订阅';
+      app.profiles.unshift({ name, source: '远程订阅', updated: '刚刚', usedGB: 1.5, totalGB: 100, expire: '2027-06-01', rules: 860 });
+      app.activeProfile = name;
+      closeSheet();
+      render();
+    }
+
+    function toggleAppBypass(name, checked) {
+      if (checked && !app.prefs.bypassedApps.includes(name)) app.prefs.bypassedApps.push(name);
+      if (!checked) app.prefs.bypassedApps = app.prefs.bypassedApps.filter(x => x !== name);
+      render();
+    }
+
+    function closeSheet() {
+      document.getElementById('sheet-overlay').classList.add('hidden');
+    }
+
+    function render() {
+      const st = statusSummary();
+      document.getElementById('status-text').textContent = st.text;
+      document.getElementById('status-led').style.background = st.color;
+      document.getElementById('sys-vpn-pill').style.opacity = st.active ? '1' : '0.35';
+
+      ['home', 'proxy', 'mesh', 'settings'].forEach(t => {
+        const el = document.getElementById('tab-' + t);
+        const selected = app.tab === t;
+        el.style.color = selected ? 'var(--tf-ink)' : 'var(--tf-muted)';
+        el.style.background = selected ? 'var(--tf-subtle)' : 'transparent';
+      });
+
+      const vp = document.getElementById('viewport');
+      if (app.tab === 'home') vp.innerHTML = renderHome();
+      else if (app.tab === 'proxy') vp.innerHTML = renderProxy();
+      else if (app.tab === 'mesh') vp.innerHTML = renderMesh();
+      else vp.innerHTML = renderSettings();
+
+      document.getElementById('sdk-state-label').textContent = st.sdk;
+      document.getElementById('sdk-json').textContent = (!app.proxyOn && !app.meshOn)
+        ? 'FusionVpn.stop()'
+        : JSON.stringify({
+            proxyYaml: app.proxyOn ? `<${app.activeProfile} · mode: ${app.routingMode}>` : null,
+            tailnet: app.meshOn ? {
+              controlUrl: app.mesh.controlUrl,
+              hostname: app.mesh.hostname,
+              authKey: app.mesh.authKey || (app.mesh.remembered ? '' : '<pre-auth-key>'),
+              dnsSuffix: app.mesh.dnsSuffix,
+              subnetRoutes: app.mesh.subnets,
+            } : null,
+          }, null, 2);
+    }
+
+    render();
+  </script>
+</body>
+</html>
