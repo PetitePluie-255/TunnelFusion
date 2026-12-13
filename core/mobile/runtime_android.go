@@ -1,0 +1,154 @@
+package mobile
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/dns"
+	"github.com/metacubex/mihomo/hub/executor"
+	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/listener/sing_tun"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+)
+
+type SocketProtector interface {
+	Protect(fd int) bool
+}
+
+type protection struct {
+	protector SocketProtector
+}
+
+var (
+	activeSocketProtector atomic.Pointer[protection]
+	lifecycleMu           sync.Mutex
+	listener              *sing_tun.Listener
+	activeConfig          *config.Config
+)
+
+func init() {
+	dialer.DefaultSocketHook = func(_, _ string, socket syscall.RawConn) error {
+		guard := activeSocketProtector.Load()
+		if guard == nil {
+			return errors.New("VPN socket protector unavailable")
+		}
+		var protected bool
+		if err := socket.Control(func(fd uintptr) {
+			protected = guard.protector.Protect(int(fd))
+		}); err != nil {
+			return err
+		}
+		if !protected {
+			return errors.New("Android refused to protect the outbound socket")
+		}
+		return nil
+	}
+}
+
+// Start borrows fd for the duration of the call and gives the tunnel its own copy.
+func (plan *Plan) Start(fd int, protector SocketProtector, home, systemDNS string) error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+
+	if activeConfig != nil {
+		return errors.New("a tunnel is already running")
+	}
+	if protector == nil {
+		return errors.New("missing VPN socket protector")
+	}
+	if err := os.MkdirAll(home, 0700); err != nil {
+		return err
+	}
+	C.SetHomeDir(home)
+	activeSocketProtector.Store(&protection{protector: protector})
+	cfg, err := config.ParseRawConfig(plan.raw)
+	if err != nil {
+		activeSocketProtector.Store(nil)
+		return errors.New("mihomo rejected the routing configuration")
+	}
+	activeConfig = cfg
+	var servers []string
+	for _, server := range strings.Split(systemDNS, ",") {
+		if address, err := netip.ParseAddr(server); err == nil {
+			servers = append(servers, net.JoinHostPort(address.String(), "53"))
+		}
+	}
+	dns.UpdateSystemDNS(servers)
+	executor.ApplyConfig(cfg, true)
+
+	dup, err := syscall.Dup(fd)
+	if err != nil {
+		stopLocked()
+		return fmt.Errorf("duplicate VPN descriptor: %w", err)
+	}
+	syscall.CloseOnExec(dup)
+	// These fixed options reach sing-tun's descriptor adoption without the
+	// optional routing and interface setup that can fail before adoption.
+	listener, err = sing_tun.New(LC.Tun{
+		Enable:         true,
+		Device:         "TunnelFusion",
+		Stack:          C.TunGvisor,
+		DNSHijack:      []string{net.JoinHostPort(dnsIPv4, "53"), net.JoinHostPort(dnsIPv6, "53")},
+		Inet4Address:   []netip.Prefix{netip.MustParsePrefix(tunIPv4)},
+		Inet6Address:   []netip.Prefix{netip.MustParsePrefix(tunIPv6)},
+		MTU:            mtu,
+		FileDescriptor: dup,
+	}, tunnel.Tunnel)
+	if err != nil {
+		stopLocked()
+		return fmt.Errorf("attach VPN interface: %w", err)
+	}
+	return nil
+}
+
+func Stop() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	stopLocked()
+}
+
+func stopLocked() {
+	if activeConfig == nil {
+		return
+	}
+	tunnel.OnSuspend()
+	if listener != nil {
+		_ = listener.Close()
+		listener = nil
+	}
+	statistic.DefaultManager.Range(func(connection statistic.Tracker) bool {
+		_ = connection.Close()
+		return true
+	})
+	for _, proxy := range activeConfig.Proxies {
+		_ = proxy.Close()
+	}
+	for _, provider := range activeConfig.Providers {
+		closeProvider(provider)
+	}
+	for _, provider := range activeConfig.RuleProviders {
+		closeProvider(provider)
+	}
+	activeConfig = nil
+	tunnel.UpdateProxies(nil, nil)
+	tunnel.UpdateRules(nil, nil, nil)
+	activeSocketProtector.Store(nil)
+}
+
+func closeProvider(provider P.Provider) {
+	if closer, ok := provider.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+}
