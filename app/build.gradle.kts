@@ -11,8 +11,38 @@ android {
         applicationId = "dev.tunnelfusion.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    val releaseStoreFile = providers.gradleProperty("RELEASE_STORE_FILE")
+        .orElse(providers.environmentVariable("RELEASE_STORE_FILE"))
+        .orNull
+
+    signingConfigs {
+        if (!releaseStoreFile.isNullOrBlank()) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD")
+                    .orElse(providers.environmentVariable("RELEASE_STORE_PASSWORD"))
+                    .orNull
+                keyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS")
+                    .orElse(providers.environmentVariable("RELEASE_KEY_ALIAS"))
+                    .orNull
+                keyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD")
+                    .orElse(providers.environmentVariable("RELEASE_KEY_PASSWORD"))
+                    .orNull
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures { compose = true }

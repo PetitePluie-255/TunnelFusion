@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -18,6 +19,8 @@ import (
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/rules"
+	RC "github.com/metacubex/mihomo/rules/common"
 	"github.com/metacubex/mihomo/tunnel"
 )
 
@@ -42,8 +45,12 @@ type tailnetSettings struct {
 }
 
 type settings struct {
-	ProxyYAML *string
-	Tailnet   *tailnetSettings
+	ProxyYAML       *string
+	Tailnet         *tailnetSettings
+	ProfileID       string
+	SelectedProxies map[string]string
+	RoutingMode     string
+	MTU             int
 }
 
 // Plan contains settings shared by the Android VPN builder and the Go core.
@@ -53,6 +60,12 @@ type Plan struct {
 	domains         []string
 	stateDir        string
 	tailnetIdentity [32]byte
+	tailnet         *tailnetSettings
+	tailnetRoutes   []netip.Prefix
+	profileID       string
+	selectedProxies map[string]string
+	routingMode     tunnel.TunnelMode
+	mtu             int
 }
 
 func BuildPlan(input string) (*Plan, error) {
@@ -72,9 +85,32 @@ func BuildPlan(input string) (*Plan, error) {
 			return nil, err
 		}
 	}
+	if err := checkReservedOutbound(raw); err != nil {
+		return nil, err
+	}
+	switch options.RoutingMode {
+	case "", "follow_profile":
+	case "rule":
+		raw.Mode = tunnel.Rule
+	case "global":
+		raw.Mode = tunnel.Global
+	case "direct":
+		raw.Mode = tunnel.Direct
+	default:
+		return nil, errors.New("invalid proxy routing mode")
+	}
+	if options.MTU == 0 {
+		options.MTU = mtu
+	}
+	if options.MTU < 1280 || options.MTU > 9000 {
+		return nil, errors.New("VPN MTU must be between 1280 and 9000")
+	}
 	publicIPv6 := raw.IPv6
 	hardenProfile(raw)
-	plan := &Plan{raw: raw}
+	plan := &Plan{
+		raw: raw, profileID: options.ProfileID, selectedProxies: options.SelectedProxies,
+		routingMode: raw.Mode, mtu: options.MTU,
+	}
 	if options.Tailnet != nil {
 		if err := plan.addTailnet(options.Tailnet); err != nil {
 			return nil, err
@@ -108,6 +144,7 @@ func hardenProfile(raw *config.RawConfig) {
 	raw.ExternalUIURL = ""
 	raw.GeoAutoUpdate = false
 	raw.DNS.Listen = ""
+	raw.Profile.StoreSelected = false
 	if !raw.DNS.Enable {
 		raw.DNS.Enable = true
 		raw.DNS.EnhancedMode = C.DNSMapping
@@ -150,35 +187,15 @@ func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	identity, _ := json.Marshal(options)
 	plan.tailnetIdentity = sha256.Sum256(identity)
 	plan.stateDir = tailnetStateDir(control.String(), options.Hostname)
-	for _, nodes := range [][]map[string]any{raw.Proxy, raw.ProxyGroup} {
-		for _, node := range nodes {
-			if node["name"] == tailnetProxy {
-				return fmt.Errorf("the name %q is reserved for the managed Tailnet", tailnetProxy)
-			}
-		}
-	}
-	raw.Proxy = append(raw.Proxy, map[string]any{
-		"name": tailnetProxy, "type": "tailscale", "control-url": options.ControlURL,
-		"hostname": options.Hostname, "auth-key": options.AuthKey,
-		"state-dir": plan.stateDir,
-		"udp":       true, "accept-routes": len(options.SubnetRoutes) != 0,
-	})
-	rules := make([]string, 0, len(routes)+1)
-	for _, route := range routes {
-		ruleType := "IP-CIDR"
-		if route.Addr().Is6() {
-			ruleType = "IP-CIDR6"
-		}
-		rules = append(rules, ruleType+","+route.String()+","+tailnetProxy+",no-resolve")
-	}
+	plan.tailnet = options
+	plan.tailnetRoutes = routes
 	pinControlHostDNS(&raw.DNS, control.Hostname())
 	if domain != "" {
-		rules = append(rules, "DOMAIN-SUFFIX,"+domain+","+tailnetProxy)
 		plan.domains = []string{domain}
 		raw.Sniffer.SkipDomain = append(raw.Sniffer.SkipDomain, "+."+domain)
 		addTailnetDNS(&raw.DNS, domain)
 	}
-	prependRules(raw, rules...)
+	prependRules(raw)
 	for _, route := range routes {
 		raw.Sniffer.SkipDstAddress = append(raw.Sniffer.SkipDstAddress, route.String())
 	}
@@ -309,19 +326,42 @@ func prependRules(raw *config.RawConfig, rules ...string) {
 }
 
 func (plan *Plan) limitPublicIPv6(keepTailnet bool) {
-	const rejectPublic = "IP-CIDR6,::/0,REJECT,no-resolve"
-	raw := plan.raw
-	if !keepTailnet {
-		prependRules(raw, rejectPublic)
-		return
+	prependRules(plan.raw, "IP-CIDR6,::/0,REJECT,no-resolve")
+	if keepTailnet {
+		plan.raw.DNS.FakeIPRange6 = ""
 	}
-	// Keep ::/0 in Android so IPv6 cannot bypass proxy policy when disabled.
-	index := len(plan.routes) + len(plan.domains)
-	raw.Rule = slices.Insert(raw.Rule, index, rejectPublic)
-	raw.DNS.FakeIPRange6 = ""
 }
 
-func supportsHotReload(raw *config.RawConfig, hasManagedTailnet bool) bool {
+func checkReservedOutbound(raw *config.RawConfig) error {
+	rejected := fmt.Errorf("the name %q is reserved for the managed Tailnet", tailnetProxy)
+	for _, nodes := range [][]map[string]any{raw.Proxy, raw.ProxyGroup} {
+		for _, node := range nodes {
+			for _, key := range []string{"name", "dialer-proxy", "empty-fallback"} {
+				if node[key] == tailnetProxy {
+					return rejected
+				}
+			}
+			if names, ok := node["proxies"].([]any); ok {
+				for _, name := range names {
+					if name == tailnetProxy {
+						return rejected
+					}
+				}
+			}
+		}
+	}
+	for _, rs := range append([][]string{raw.Rule}, slices.Collect(maps.Values(raw.SubRules))...) {
+		for _, line := range rs {
+			_, _, target, _ := RC.ParseRulePayload(line, true)
+			if target == tailnetProxy {
+				return rejected
+			}
+		}
+	}
+	return nil
+}
+
+func supportsHotReload(raw *config.RawConfig) bool {
 	if len(raw.ProxyProvider) > 0 {
 		return false
 	}
@@ -329,49 +369,43 @@ func supportsHotReload(raw *config.RawConfig, hasManagedTailnet bool) bool {
 		kind, _ := proxy["type"].(string)
 		switch strings.ToLower(kind) {
 		case "tailscale", "easytier":
-			if !hasManagedTailnet || proxy["name"] != tailnetProxy {
-				return false
-			}
-		}
-	}
-	if !hasManagedTailnet {
-		return true
-	}
-	for _, group := range raw.ProxyGroup {
-		for _, key := range []string{"include-all", "include-all-proxies"} {
-			if enabled, _ := group[key].(bool); enabled {
-				return false
-			}
-		}
-		if entries, ok := group["proxies"].([]any); ok {
-			for _, entry := range entries {
-				if entry == tailnetProxy {
-					return false
-				}
-			}
+			return false
 		}
 	}
 	return true
 }
 
-func (plan *Plan) reloadConfig() (*config.RawConfig, bool) {
-	if plan.tailnetIdentity == [32]byte{} {
-		return plan.raw, false
-	}
+func (plan *Plan) parse() (*config.Config, error) {
 	raw := *plan.raw
-	raw.Proxy = slices.Clone(raw.Proxy)
-	for i, proxy := range raw.Proxy {
-		if proxy["name"] == tailnetProxy {
-			// Keep the live tsnet node and DNS registration through a candidate parse.
-			raw.Proxy[i] = map[string]any{"name": tailnetProxy, "type": "direct", "udp": true}
-			return &raw, true
-		}
+	cfg, err := config.ParseRawConfig(&raw)
+	if err != nil {
+		return nil, err
 	}
-	return &raw, false
+	var added []C.Rule
+	for _, route := range plan.tailnetRoutes {
+		kind := "IP-CIDR"
+		if route.Addr().Is6() {
+			kind = "IP-CIDR6"
+		}
+		rule, err := rules.ParseRule(kind, route.String(), tailnetProxy, []string{"no-resolve"}, cfg.SubRules)
+		if err != nil {
+			return nil, err
+		}
+		added = append(added, rule)
+	}
+	for _, domain := range plan.domains {
+		rule, err := rules.ParseRule("DOMAIN-SUFFIX", domain, tailnetProxy, nil, cfg.SubRules)
+		if err != nil {
+			return nil, err
+		}
+		added = append(added, rule)
+	}
+	cfg.Rules = append(added, cfg.Rules...)
+	return cfg, nil
 }
 
 func (plan *Plan) InterfaceSignature() string {
-	return plan.Routes() + "|" + plan.SearchDomains()
+	return plan.Routes() + "|" + plan.SearchDomains() + "|" + strconv.Itoa(plan.MTU())
 }
 
 func (plan *Plan) Routes() string {
@@ -390,4 +424,4 @@ func (plan *Plan) Address4() string    { return tunIPv4 }
 func (plan *Plan) Address6() string    { return tunIPv6 }
 func (plan *Plan) NameServer4() string { return dnsIPv4 }
 func (plan *Plan) NameServer6() string { return dnsIPv6 }
-func (plan *Plan) MTU() int            { return mtu }
+func (plan *Plan) MTU() int            { return plan.mtu }

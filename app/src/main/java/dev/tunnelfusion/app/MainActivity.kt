@@ -26,34 +26,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -62,10 +59,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -76,7 +73,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tunnelfusion.TunnelMode
 import dev.tunnelfusion.TunnelState
@@ -116,9 +112,9 @@ internal fun vpnNotification(context: Context): Notification {
         .build()
 }
 
-internal val Mesh: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFF43D8C6) else Color(0xFF087C73)
-internal val Proxy: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFF83AAFF) else Color(0xFF1D5BEB)
-private val Amber: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFFFFC276) else Color(0xFF944308)
+internal val Mesh: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFF2DD4BF) else Color(0xFF0D9488)
+internal val Proxy: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFF4D82FF) else Color(0xFF1D5BFF)
+private val Amber: Color @Composable get() = if (MaterialTheme.colorScheme.isDark()) Color(0xFFF59E0B) else Color(0xFFB45309)
 
 private fun androidx.compose.material3.ColorScheme.isDark() = background.red < 0.3f
 
@@ -130,6 +126,26 @@ private fun HostScreen(model: HostModel) {
     val notice by model.notice.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
     val errors by model.formErrors.collectAsStateWithLifecycle()
+    val revision by model.proxyRevision.collectAsStateWithLifecycle()
+    val mode = state.activeMode()
+    var proxyTab by rememberSaveable { mutableStateOf(ProxyPage.Groups) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showEnrollment by rememberSaveable { mutableStateOf(false) }
+    val openEnrollment = { showEnrollment = true }
+    val traffic by visibleSnapshot(page == Page.Home && mode != null, org.json.JSONObject()) {
+        org.json.JSONObject(dev.tunnelfusion.FusionVpn.trafficSummary())
+    }
+    val tailnet by visibleSnapshot(page == Page.Home && mode.hasTailnet(), org.json.JSONObject(), interval = 2000) {
+        org.json.JSONObject(dev.tunnelfusion.FusionVpn.tailnetStatus())
+    }
+    val globalExit by visibleSnapshot(
+        page == Page.Home && mode.hasProxy() && settings.routingMode == dev.tunnelfusion.ProxyRoutingMode.GLOBAL,
+        "", interval = 2000, revision = revision,
+    ) {
+        val groups = org.json.JSONArray(dev.tunnelfusion.FusionVpn.proxyGroups())
+        (0 until groups.length()).asSequence().mapNotNull { groups.optJSONObject(it) }
+            .firstOrNull { it.optString("name") == "GLOBAL" }?.optString("now").orEmpty()
+    }
     val authorization = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.onAuthorizationResult()
     }
@@ -140,19 +156,19 @@ private fun HostScreen(model: HostModel) {
     }
     val scheme = if (dark) {
         darkColorScheme(
-            primary = Color(0xFF83AAFF), onPrimary = Color(0xFF082351),
+            primary = Color(0xFF4D82FF), onPrimary = Color(0xFF082351),
             background = Color(0xFF12151B), surface = Color(0xFF1A1F28),
-            surfaceVariant = Color(0xFF262E3A), outlineVariant = Color(0xFF384352),
+            surfaceVariant = Color(0xFF232936), outlineVariant = Color(0xFF2A3140),
             onBackground = Color(0xFFEDF0F6), onSurface = Color(0xFFEDF0F6),
-            onSurfaceVariant = Color(0xFFA5AFBF), error = Color(0xFFFFABAB),
+            onSurfaceVariant = Color(0xFF8C95A6), error = Color(0xFFF87171),
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF1D5BEB), onPrimary = Color.White,
+            primary = Color(0xFF1D5BFF), onPrimary = Color.White,
             background = Color(0xFFF5F6F8), surface = Color.White,
             surfaceVariant = Color(0xFFEBEEF3), outlineVariant = Color(0xFFDFE3EC),
             onBackground = Color(0xFF14181F), onSurface = Color(0xFF14181F),
-            onSurfaceVariant = Color(0xFF565F6D), error = Color(0xFFB72328),
+            onSurfaceVariant = Color(0xFF636B78), error = Color(0xFFDC2626),
         )
     }
     val blocked = busy || state is TunnelState.Starting || state == TunnelState.Stopping
@@ -165,74 +181,121 @@ private fun HostScreen(model: HostModel) {
                 else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
     }
-    MaterialTheme(colorScheme = scheme) {
+    MaterialTheme(colorScheme = scheme, typography = PrototypeType) {
         Scaffold(
             containerColor = scheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .padding(top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding())
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    Modifier.fillMaxWidth().background(scheme.background)
+                        .padding(top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(36.dp).background(Color(0xFF17222D), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center) {
-                        ConduitIcon(Modifier.size(22.dp), Color(0xFF43D8C6), Color(0xFF83AAFF))
+                    Row(
+                        Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val title = when (page) {
+                            Page.Home -> "隧道总览"
+                            Page.Proxy -> "公网代理"
+                            Page.Tailnet -> "私有组网"
+                            Page.Settings -> "应用设置"
+                        }
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                        VpnIndicator(state)
+                        Capsule("诊断") { showLogs = true }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text("TunnelFusion", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 }
             },
             bottomBar = {
-                NavigationBar(containerColor = scheme.surface, tonalElevation = 0.dp) {
-                    Page.entries.forEach { item ->
-                        NavigationBarItem(
-                            selected = item == page,
-                            onClick = { model.selectPage(item) },
-                            icon = { PageIcon(item, if (item == page) Proxy else scheme.onSurfaceVariant) },
-                            label = { Text(item.title) },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = Proxy.copy(alpha = 0.12f),
-                                selectedTextColor = Proxy,
-                            ),
-                        )
+                Column(Modifier.background(scheme.surface)) {
+                    Hairline()
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Row(
+                            Modifier.widthIn(max = 680.dp).fillMaxWidth().navigationBarsPadding()
+                                .padding(horizontal = 8.dp, vertical = 6.dp).selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Page.entries.forEach { item ->
+                                val selected = item == page
+                                val tint = if (selected) Proxy else scheme.onSurfaceVariant
+                                Column(
+                                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) Proxy.copy(alpha = 0.09f) else Color.Transparent)
+                                        .selectable(selected, role = Role.Tab, onClick = { model.selectPage(item) })
+                                        .heightIn(min = 48.dp).padding(vertical = 5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                                ) {
+                                    PageIcon(item, tint)
+                                    Text(item.title, color = tint, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     }
                 }
             },
         ) { padding ->
-            Column(
-                Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                StatusNotice(state, notice)
-                if (page != Page.Home) {
-                    when (state) {
-                        is TunnelState.Starting -> Text("正在启动 VPN", style = MaterialTheme.typography.labelLarge)
-                        TunnelState.Stopping -> Text("正在断开 VPN", style = MaterialTheme.typography.labelLarge)
-                        else -> Unit
+            Box(Modifier.fillMaxSize().padding(padding).imePadding(), contentAlignment = Alignment.TopCenter) {
+                val scroll = androidx.compose.runtime.key(page) { rememberScrollState() }
+                Column(
+                    Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(scroll)
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    StatusNotice(state, notice)
+                    when (page) {
+                        Page.Home -> Dashboard(
+                            settings, state, blocked,
+                            toggleMesh = {
+                                if (it && settings.enrollment == null) openEnrollment()
+                                else model.toggle(tailnet = it, authorize = authorization::launch)
+                            },
+                            toggleProxy = {
+                                if (it && settings.selected == null) proxyTab = ProxyPage.Profiles
+                                model.toggle(proxy = it, authorize = authorization::launch)
+                            },
+                            stop = model::stop,
+                            openProfiles = {
+                                proxyTab = ProxyPage.Profiles
+                                model.selectPage(Page.Proxy)
+                            },
+                            openEnrollment = openEnrollment,
+                            globalExit = globalExit,
+                            traffic = traffic,
+                            tailnet = tailnet,
+                            connections = {
+                                proxyTab = ProxyPage.Connections
+                                model.selectPage(Page.Proxy)
+                            },
+                        )
+                        Page.Proxy -> ProxyTools(
+                            proxyTab, { proxyTab = it }, settings, mode != null, mode.hasProxy(),
+                            blocked, notice, revision, model, authorization::launch,
+                        )
+                        Page.Tailnet -> TailnetOverview(mode.hasTailnet(), settings.enrollment, blocked, openEnrollment) {
+                            model.adoptRoute(it, authorization::launch)
+                        }
+                        Page.Settings -> {
+                            SettingsPage(settings.theme, blocked, model::selectTheme)
+                            VpnSettings(settings, blocked) { routing, mtu ->
+                                model.updateVpnSettings(routing, mtu, authorization::launch)
+                            }
+                        }
                     }
                 }
-                when (page) {
-                    Page.Home -> Dashboard(
-                        settings, state, blocked,
-                        toggleMesh = { model.toggle(tailnet = it, authorize = authorization::launch) },
-                        toggleProxy = { model.toggle(proxy = it, authorize = authorization::launch) },
-                        stop = model::stop,
-                        open = model::selectPage,
-                    )
-                    Page.Proxy -> ProfilePage(settings, blocked, notice, model) {
-                        model.selectProfile(it, authorization::launch)
-                    }
-                    Page.Tailnet -> EnrollmentPage(settings.enrollment, blocked, errors, model) { config, key ->
-                        model.saveEnrollment(config, key, authorization::launch)
-                    }
-                    Page.Settings -> SettingsPage(settings.theme, blocked, model::selectTheme)
-                }
-                Spacer(Modifier.height(8.dp))
             }
         }
+        if (showEnrollment) {
+            Drawer("私有组网接入设置", { showEnrollment = false }) {
+                if (notice != null) Text(notice.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                EnrollmentPage(settings.enrollment, blocked, errors, model) { config, key ->
+                    model.saveEnrollment(config, key, authorization::launch)
+                }
+            }
+        }
+        if (showLogs) DiagnosticLogs { showLogs = false }
     }
 }
 
@@ -250,6 +313,8 @@ private fun StatusNotice(state: TunnelState, notice: String?) {
 }
 
 private fun runtimeReason(message: String) = when {
+    message.startsWith("could not download ") && message.endsWith(" data over the underlying network") ->
+        "无法通过当前网络下载 ${message.split(' ')[3]} 数据。"
     message.endsWith("a rule references an undefined target") -> "有规则引用了当前配置中不存在的出站、子规则或规则集。"
     message.endsWith("invalid routing rule") -> "有一条路由规则的格式无效。"
     message.endsWith("invalid proxy definition") -> "代理节点、策略组或节点提供者的配置无效。"
@@ -273,6 +338,33 @@ private fun Notice(title: String, detail: String?, tint: Color) {
 }
 
 @Composable
+private fun VpnIndicator(state: TunnelState) {
+    val active = state.activeMode()
+    val busy = state is TunnelState.Starting || state == TunnelState.Stopping
+    val tint = when {
+        state == TunnelState.Revoked -> MaterialTheme.colorScheme.error
+        active.hasTailnet() -> Mesh
+        active.hasProxy() -> Proxy
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val label = when (state) {
+        is TunnelState.Starting -> "正在启动"
+        TunnelState.Stopping -> "正在断开"
+        else -> when (active) {
+            TunnelMode.PROXY_AND_TAILNET -> "双路合流中"
+            TunnelMode.PROXY -> "仅公网代理"
+            TunnelMode.TAILNET -> "仅私有组网"
+            null -> "VPN 已关闭"
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (busy) CircularProgressIndicator(Modifier.size(10.dp), color = tint, strokeWidth = 1.5.dp)
+        else Box(Modifier.size(7.dp).background(tint, CircleShape))
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
 private fun Dashboard(
     settings: HostSettings,
     state: TunnelState,
@@ -280,130 +372,193 @@ private fun Dashboard(
     toggleMesh: (Boolean) -> Unit,
     toggleProxy: (Boolean) -> Unit,
     stop: () -> Unit,
-    open: (Page) -> Unit,
+    openProfiles: () -> Unit,
+    openEnrollment: () -> Unit,
+    globalExit: String,
+    traffic: org.json.JSONObject,
+    tailnet: org.json.JSONObject,
+    connections: () -> Unit,
 ) {
     val active = state.activeMode()
     val requested = (state as? TunnelState.Starting)?.mode
     val shown = requested ?: active
-    val progress = requested != null || state == TunnelState.Stopping
-    val badge = when (state) {
-        is TunnelState.Starting -> "正在启动 VPN"
-        TunnelState.Stopping -> "正在断开 VPN"
-        else -> if (active != null) "VPN 已启动" else "VPN 已关闭"
-    }
-    val modeTitle = when (active) {
-        TunnelMode.PROXY_AND_TAILNET -> "融合运行"
-        TunnelMode.PROXY -> "仅公网代理"
-        TunnelMode.TAILNET -> "仅私有组网"
-        null -> if (progress) "正在应用通路" else "两条通路均已关闭"
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("总览", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (progress) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-        Text(badge, color = if (active != null) Mesh else MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelMedium)
+    val self = tailnet.optJSONObject("self")
+    val needsLogin = active.hasTailnet() && tailnet.optString("backendState") == "NeedsLogin"
+    val scheme = MaterialTheme.colorScheme
+    val selected = settings.selected
+    val enrollment = settings.enrollment
+    if (needsLogin) {
+        Row(
+            Modifier.fillMaxWidth().background(Amber.copy(alpha = 0.10f), RoundedCornerShape(16.dp)).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("私有组网需要重新认证。", Modifier.weight(1f), color = Amber, style = MaterialTheme.typography.bodySmall)
+            Capsule("更换密钥", action = openEnrollment)
+        }
     }
     Surface(
         shape = RoundedCornerShape(24.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+        color = scheme.surface,
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Channel(
-                    "私有组网", settings.enrollment?.hostname ?: "待接入",
+                    "私有组网", enrollment?.hostname ?: "待接入",
                     when {
+                        needsLogin -> "需重新认证"
+                        active.hasTailnet() && tailnet.optString("backendState") == "Running" ->
+                            self?.optString("ipv4")?.ifBlank { null } ?: "协调器已连接"
                         active.hasTailnet() -> "组网路由已就绪"
                         requested.hasTailnet() -> "正在准备路由"
                         else -> "已停用"
                     }, shown.hasTailnet(), !blocked, Mesh, toggleMesh, Modifier.weight(1f),
+                    if (needsLogin) Amber else scheme.onSurfaceVariant,
                 )
                 Channel(
-                    "公网代理", settings.selected?.name ?: "待导入",
+                    "公网代理", globalExit.takeIf { active.hasProxy() && it.isNotBlank() } ?: selected?.name ?: "待导入",
                     when {
-                        active.hasProxy() -> "代理路由已就绪"
+                        active.hasProxy() -> when (settings.routingMode) {
+                            dev.tunnelfusion.ProxyRoutingMode.GLOBAL -> "全局代理"
+                            dev.tunnelfusion.ProxyRoutingMode.DIRECT -> "全局直连"
+                            dev.tunnelfusion.ProxyRoutingMode.RULE -> "按规则分流"
+                            else -> "跟随订阅规则"
+                        }
                         requested.hasProxy() -> "正在准备路由"
                         else -> "已停用"
-                    }, shown.hasProxy(), !blocked, Proxy, toggleProxy, Modifier.weight(1f),
+                    }, shown.hasProxy(), !blocked, Proxy, toggleProxy, Modifier.weight(1f), scheme.onSurfaceVariant,
                 )
             }
-            RouteDiagram(active)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(modeTitle, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                TextButton(onClick = stop, enabled = active != null || requested != null) { Text("全部断开") }
+            Box(Modifier.padding(vertical = 12.dp)) { RouteDiagram(active) }
+            Hairline()
+            Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Rate("下行", if (active != null) traffic.optLong("downBps") else 0, Modifier.weight(1f))
+                    Rate("上行", if (active != null) traffic.optLong("upBps") else 0, Modifier.weight(1f))
+                }
+                if (active != null || requested != null) Capsule("全部断开", action = stop)
+            }
+            if (active == null && requested == null && !blocked) {
+                Text("点击任一通路启动", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
     Text(
         when (active) {
-            TunnelMode.PROXY_AND_TAILNET -> "组网网段与域名优先匹配，其余流量按代理配置分流。"
-            TunnelMode.TAILNET -> "组网网段与 DNS 由 VPN 接管，公网流量走系统网络。"
-            TunnelMode.PROXY -> "公网流量进入 VPN，按当前 YAML 配置分流。"
-            null -> if (progress) "Android 正在切换 VPN 路由。" else "打开任一通路即可启动。"
+            TunnelMode.PROXY_AND_TAILNET -> "内网地址与域名优先走组网，其余流量按代理配置转发。"
+            TunnelMode.TAILNET -> "仅接管组网网段与域名，公网流量走系统网络。"
+            TunnelMode.PROXY -> "公网流量按当前订阅与所选节点转发。"
+            null -> if (blocked) "正在应用 VPN 路由。" else "系统 VPN 未启用。"
         },
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+        color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
     )
-    SettingsRow("代理配置", settings.selected?.name ?: "尚未导入 YAML", "管理") { open(Page.Proxy) }
-    SettingsRow("组网接入", settings.enrollment?.controlUrl ?: "尚未配置协调服务器", "设置") { open(Page.Tailnet) }
+    Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
+        Hairline()
+        val quota = selected?.quota?.takeIf { it.total > 0 }
+        SummaryRow("当前代理订阅", selected?.name ?: "尚未导入 YAML", "更换订阅", Proxy,
+            quota?.let { "${formatBytes(it.upload + it.download)} / ${formatBytes(it.total)}" }, openProfiles)
+        val domain = self?.optString("dnsName")?.trimEnd('.')?.ifBlank { null }
+        SummaryRow("本机内网域名与子网", domain ?: if (enrollment == null) "尚未配置组网" else "尚未取得内网域名",
+            "接入设置", Mesh, enrollment?.routes?.let { "${it.size} 个接管子网" }, openEnrollment)
+        val count = if (active == null) 0 else traffic.optInt("connectionCount")
+        SummaryRow("实时活跃连接", if (count == 0) "当前无活跃连接" else "$count 条连接",
+            "查看连接", scheme.onSurfaceVariant, null, connections)
+    }
+}
+
+@Composable
+private fun Rate(label: String, value: Long, modifier: Modifier) {
+    Text(
+        "$label ${formatBytes(value)}/s",
+        modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelMedium.merge(NumericText),
+    )
+}
+
+@Composable
+private fun SummaryRow(label: String, value: String, action: String, tint: Color, note: String?, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            if (note != null) Text(note, color = tint, style = MaterialTheme.typography.labelMedium.merge(NumericText))
+            Capsule(action, action = onClick)
+        }
+    }
+    Hairline()
 }
 
 @Composable
 private fun Channel(
     title: String, name: String, detail: String, on: Boolean, enabled: Boolean,
-    tint: Color, toggle: (Boolean) -> Unit, modifier: Modifier,
+    tint: Color, toggle: (Boolean) -> Unit, modifier: Modifier, detailTint: Color,
 ) {
-    val shape = RoundedCornerShape(17.dp)
+    val shape = RoundedCornerShape(16.dp)
+    val scheme = MaterialTheme.colorScheme
     Column(
-        modifier.background(if (on) tint.copy(alpha = 0.10f) else MaterialTheme.colorScheme.background, shape)
-            .border(1.dp, if (on) tint.copy(alpha = 0.50f) else MaterialTheme.colorScheme.outlineVariant, shape)
+        modifier.clip(shape).background(if (on) tint.copy(alpha = 0.10f) else scheme.background)
+            .border(1.dp, if (on) tint else Color.Transparent, shape)
             .toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = toggle)
-            .padding(11.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = tint, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            Switch(
-                checked = on, onCheckedChange = null, enabled = enabled,
-                colors = SwitchDefaults.colors(checkedTrackColor = tint, disabledCheckedTrackColor = tint.copy(alpha = 0.48f)),
-                modifier = Modifier.padding(start = 2.dp),
-            )
+            Text(title, color = if (on) tint else scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f))
+            Box(Modifier.size(32.dp, 16.dp)
+                .background(if (on) tint else scheme.outlineVariant, CircleShape).padding(2.dp),
+                contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+                Box(Modifier.size(12.dp).background(Color.White, CircleShape))
+            }
         }
-        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, style = MaterialTheme.typography.bodySmall.merge(NumericText), color = detailTint, maxLines = 1)
     }
 }
 
 @Composable
 private fun RouteDiagram(mode: TunnelMode?) {
-    val missing = MaterialTheme.colorScheme.outlineVariant
-    val mesh = if (mode.hasTailnet()) Mesh else missing
-    val proxy = if (mode.hasProxy()) Proxy else missing
+    val scheme = MaterialTheme.colorScheme
+    val mesh = if (mode.hasTailnet()) Mesh else scheme.outlineVariant
+    val proxy = if (mode.hasProxy()) Proxy else if (mode.hasTailnet()) scheme.onSurfaceVariant else scheme.outlineVariant
     val trunk = when (mode) {
-        TunnelMode.PROXY_AND_TAILNET -> MaterialTheme.colorScheme.onSurface
+        TunnelMode.PROXY_AND_TAILNET -> scheme.onSurface
         TunnelMode.PROXY -> proxy
         TunnelMode.TAILNET -> mesh
-        null -> missing
+        null -> scheme.outlineVariant
     }
-    Canvas(Modifier.fillMaxWidth().height(76.dp)) {
-        val x = size.width / 2
-        val y = size.height * 0.59f
-        val left = Path().apply {
-            moveTo(size.width * 0.24f, 0f)
-            cubicTo(size.width * 0.24f, y, x, y * 0.40f, x, y)
+    Box(Modifier.fillMaxWidth().height(64.dp)) {
+        Canvas(Modifier.matchParentSize()) {
+            fun position(x: Float, y: Float) = Offset(x * size.width / 320, y * size.height / 68)
+            fun branch(from: Float, to: Float) = Path().apply {
+                val start = position(from, 4f)
+                val control1 = position(from, 32f)
+                val control2 = position(to, 22f)
+                val end = position(to, 44f)
+                moveTo(start.x, start.y)
+                cubicTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y)
+                lineTo(position(160f, 44f).x, end.y)
+            }
+            drawPath(branch(76f, 154f), mesh,
+                style = Stroke(if (mode.hasTailnet()) 2.75.dp.toPx() else 1.5.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(branch(244f, 166f), proxy, style = Stroke(
+                if (mode.hasProxy()) 2.75.dp.toPx() else 1.5.dp.toPx(), cap = StrokeCap.Round,
+                pathEffect = if (mode == TunnelMode.TAILNET) PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())) else null,
+            ))
+            drawLine(trunk, position(160f, 44f), position(160f, 64f),
+                if (mode == null) 1.5.dp.toPx() else 3.5.dp.toPx(), StrokeCap.Round)
+            drawCircle(trunk, 4.5.dp.toPx(), position(160f, 44f))
         }
-        val right = Path().apply {
-            moveTo(size.width * 0.76f, 0f)
-            cubicTo(size.width * 0.76f, y, x, y * 0.40f, x, y)
-        }
-        drawPath(left, mesh, style = Stroke(if (mode.hasTailnet()) 3.dp.toPx() else 1.5.dp.toPx(), cap = StrokeCap.Round))
-        drawPath(right, proxy, style = Stroke(
-            if (mode.hasProxy()) 3.dp.toPx() else 1.5.dp.toPx(), cap = StrokeCap.Round,
-            pathEffect = if (mode == TunnelMode.TAILNET) PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null,
-        ))
-        drawLine(trunk, Offset(x, y), Offset(x, size.height - 8.dp.toPx()), 3.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(trunk, 4.dp.toPx(), Offset(x, y))
+        if (mode.hasTailnet()) Text("优先匹配内网", Modifier.align(Alignment.TopStart).padding(start = 4.dp, top = 28.dp),
+            color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (mode != null) Text(
+            if (mode.hasProxy()) "订阅转发" else "公网旁路直连",
+            Modifier.align(Alignment.TopEnd).padding(end = 4.dp, top = 28.dp),
+            color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -415,62 +570,53 @@ internal fun SettingsRow(title: String, detail: String, action: String, enabled:
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onClick, enabled = enabled) { Text(action) }
+            Capsule(action, enabled, action = onClick)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    }
-}
-
-@Composable
-private fun ConduitIcon(modifier: Modifier, mesh: Color, proxy: Color) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        fun branch(from: Float) = Path().apply {
-            moveTo(from, h * 0.12f)
-            cubicTo(from, h * 0.45f, w / 2, h * 0.42f, w / 2, h * 0.66f)
-        }
-        drawPath(branch(w * 0.18f), mesh, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-        drawPath(branch(w * 0.82f), proxy, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-        drawLine(Color.White, Offset(w / 2, h * 0.66f), Offset(w / 2, h * 0.90f), 2.dp.toPx(), StrokeCap.Round)
+        Hairline()
     }
 }
 
 @Composable
 private fun PageIcon(page: Page, tint: Color) {
-    if (page == Page.Tailnet) {
-        ConduitIcon(Modifier.size(21.dp), tint, tint)
-        return
-    }
-    Canvas(Modifier.size(21.dp)) {
-        val w = size.width
-        val h = size.height
-        val stroke = 1.65.dp.toPx()
+    Canvas(Modifier.size(19.dp)) {
+        val stroke = 1.55.dp.toPx()
+        fun point(x: Float, y: Float) = Offset(x * size.width / 24, y * size.height / 24)
         fun line(x: Float, y: Float, x2: Float, y2: Float) =
-            drawLine(tint, Offset(w * x, h * y), Offset(w * x2, h * y2), stroke, StrokeCap.Round)
+            drawLine(tint, point(x, y), point(x2, y2), stroke, StrokeCap.Round)
+        fun ring(x: Float, y: Float, r: Float) =
+            drawCircle(tint, r * size.width / 24, point(x, y), style = Stroke(stroke))
         when (page) {
             Page.Home -> {
-                drawRoundRect(tint, Offset(w * .12f, h * .13f), Size(w * .76f, h * .74f),
-                    androidx.compose.ui.geometry.CornerRadius(w * .15f), style = Stroke(stroke))
-                line(.31f, .63f, .31f, .47f)
-                line(.50f, .63f, .50f, .33f)
-                line(.69f, .63f, .69f, .41f)
+                line(4f, 6f, 9f, 6f)
+                line(9f, 6f, 12f, 11f)
+                line(12f, 11f, 15f, 6f)
+                line(15f, 6f, 20f, 6f)
+                line(12f, 11f, 12f, 18f)
+                ring(12f, 20f, 1.5f)
             }
             Page.Proxy -> {
-                line(.14f, .31f, .86f, .31f)
-                line(.14f, .68f, .86f, .68f)
-                drawCircle(tint, w * .11f, Offset(w * .35f, h * .31f))
-                drawCircle(tint, w * .11f, Offset(w * .65f, h * .68f))
+                ring(12f, 12f, 9f)
+                line(4f, 9f, 20f, 9f)
+                line(4f, 15f, 20f, 15f)
+                drawOval(tint, point(8f, 3f), androidx.compose.ui.geometry.Size(size.width / 3, size.height * .75f),
+                    style = Stroke(stroke))
+            }
+            Page.Tailnet -> {
+                ring(6f, 7f, 2.5f)
+                ring(18f, 7f, 2.5f)
+                ring(12f, 18f, 2.5f)
+                line(9f, 7f, 15f, 7f)
+                line(7.5f, 9.3f, 10.8f, 15.7f)
+                line(16.5f, 9.3f, 13.2f, 15.7f)
             }
             Page.Settings -> {
-                drawCircle(tint, w * .36f, style = Stroke(stroke))
-                drawCircle(tint, w * .13f, style = Stroke(stroke))
-                line(.5f, .06f, .5f, .17f)
-                line(.5f, .83f, .5f, .94f)
-                line(.06f, .5f, .17f, .5f)
-                line(.83f, .5f, .94f, .5f)
+                ring(12f, 12f, 8.5f)
+                ring(12f, 12f, 3f)
+                line(12f, 1f, 12f, 3.5f)
+                line(12f, 20.5f, 12f, 23f)
+                line(1f, 12f, 3.5f, 12f)
+                line(20.5f, 12f, 23f, 12f)
             }
-            Page.Tailnet -> Unit
         }
     }
 }
@@ -481,17 +627,14 @@ private fun SettingsPage(theme: String, blocked: Boolean, select: (String) -> Un
     val permission = "android.permission.ACCESS_LOCAL_NETWORK"
     var granted by remember { mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-    Text("外观", style = MaterialTheme.typography.titleMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色").forEach { (key, label) ->
-            androidx.compose.material3.FilterChip(selected = theme == key, onClick = { select(key) }, label = { Text(label) }, enabled = !blocked)
-        }
-    }
+    Hairline()
+    Text("外观", style = MaterialTheme.typography.titleSmall)
+    Segmented(listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"), theme, !blocked, select)
+    Hairline()
     if (Build.VERSION.SDK_INT >= 37) {
         SettingsRow(
-            "局域网访问", if (granted) "已授权" else "访问局域网内的协调服务器时需要此权限",
-            "授权", !granted,
+            "局域网访问权限", if (granted) "已授权" else "访问局域网内的协调服务器时需要此权限",
+            if (granted) "已授权" else "授权", !granted,
         ) { launcher.launch(permission) }
     }
 }

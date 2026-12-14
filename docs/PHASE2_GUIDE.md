@@ -14,9 +14,9 @@
 
 | 编号 | 解决的核心问题 | 涉及模块与文件 | 根因解决策略摘要 |
 | :--- | :--- | :--- | :--- |
-| **1** | 内嵌 Tailscale 状态黑盒、惰性登录与切网唤醒慢 | `core/mobile/tailnet_outbound.go`（新增）、[plan.go](../core/mobile/plan.go)、[runtime_android.go](../core/mobile/runtime_android.go)、[network_android.go](../core/mobile/network_android.go) | 基于上游公开的 `tsnet.Server` + `outbound.NewBase` + `adapter.NewProxy` 在本仓直接实现 `managedTailnet`：直接持有 `LocalClient()`、启动后异步预热登录，并在物理切网时调用 `Sys().NetMon.InjectEvent()` 毫秒级唤醒 Magicsock |
-| **2** | 切换 `Rule/Global/Direct` 击穿组网优先级 & `GLOBAL` 混入组网节点 | [plan.go](../core/mobile/plan.go)、[runtime_android.go](../core/mobile/runtime_android.go)、[FusionVpn.kt](../android/src/main/java/dev/tunnelfusion/FusionVpn.kt) | `parsePlan` 从内核 `GLOBAL` 策略组及 `ReservedName` 提供者候选池中彻底剔除 `TunnelFusion-Tailnet`；`TunnelConfig` 增加 `routingMode` 字段走 `Reconfigure` 重建规则链，不调跳过规则引擎的 `tunnel.SetMode` |
-| **3** | 热更/重启丢失手选节点 & 多订阅共用 `cache.db` 串台 | [plan.go](../core/mobile/plan.go)、`core/mobile/proxies.go`（新增）、[HostStore.kt](../app/src/main/java/dev/tunnelfusion/app/HostStore.kt) | `hardenProfile` 强制关闭全局 `StoreSelected`；`Reconfigure` 在内核层自动继承同名策略组选点，同时 `:app` 按 `Profile.id` 独立持久化并在启动时重放 `selectedProxies` |
+| **1** | 内嵌 Tailscale 状态黑盒、惰性登录与切网唤醒慢 | `core/mobile/tailnet_outbound.go`（新增）、[plan.go](../core/mobile/plan.go)、[runtime_android.go](../core/mobile/runtime_android.go)、[network_android.go](../core/mobile/network_android.go) | 基于公开的 `tsnet.Server` + `outbound.NewBase` + `adapter.NewProxy` 实现 `managedTailnet`：候选解析期零副作用，支持在保留同一 TUN 下热替换组网实例、启动后异步预热登录，并在切网时调 `Sys().NetMon.InjectEvent()` 毫秒级唤醒 |
+| **2** | 切换 `Rule/Global/Direct` 击穿组网优先级 & 占位节点泄漏进 `include-all`/`GLOBAL` | [plan.go](../core/mobile/plan.go)、[runtime_android.go](../core/mobile/runtime_android.go)、[FusionVpn.kt](../android/src/main/java/dev/tunnelfusion/FusionVpn.kt) | **彻底取消 `raw.Proxy` 中的 `direct` 占位节点**：解析期 `raw.Proxy` 与 `raw.Rule` 均不出现 `TunnelFusion-Tailnet`（从源头隔绝 `GLOBAL`、`include-all` 自动收录组及用户显式引用），解析成功后再向 `cfg.Proxies` 与 `cfg.Rules`（`rules.ParseRule`）后置注入；`routingMode` 走 `Plan` 合成热更新 |
+| **3** | 热更/重启丢失手选节点 & 跨订阅同名策略组串台 | [plan.go](../core/mobile/plan.go)、`core/mobile/proxies.go`（新增）、[HostStore.kt](../app/src/main/java/dev/tunnelfusion/app/HostStore.kt) | `hardenProfile` 强制关闭全局 `StoreSelected`；`TunnelConfig`/`Plan` 显式携带 `profileId`：**仅当新旧 `profileId` 相同时** `Reconfigure` 才继承当前内存选点，切换不同订阅时仅重放目标订阅自身的 `selectedProxies` |
 | **4** | 分应用 VPN 修改不生效（漏重建 TUN）与自身回环风险 | [FusionVpn.kt](../android/src/main/java/dev/tunnelfusion/FusionVpn.kt)、[FusionVpnService.kt](../android/src/main/java/dev/tunnelfusion/FusionVpnService.kt)、[AndroidManifest.xml](../app/src/main/AndroidManifest.xml) | 引入 `AppRouting` 模型并纳入 `FusionVpnService` 的 Android 侧会话签名（签名变化强制重建 `Builder`），白名单自动剔除宿主自身包名防死循环，忽略已卸载包异常 |
 | **5** | 实时网速、连接控制与内核日志跨 JNI 耗电及阻塞风险 | `core/mobile/observability.go`（新增）、[FusionVpn.kt](../android/src/main/java/dev/tunnelfusion/FusionVpn.kt) | 流量与连接采用前台生命周期驱动的分级 Pull 拉取，提供独立 `closeAllConnections()`（不断开 VPN）；日志采用 Go 侧单消费者环形队列 + 序号增量读取 |
 | **6** | Phase 1 遗留：二次保存冲掉内存预授权密钥 & 订阅源增删刷管理 | [HostModel.kt](../app/src/main/java/dev/tunnelfusion/app/HostModel.kt)、[HostStore.kt](../app/src/main/java/dev/tunnelfusion/app/HostStore.kt)、[ConfigurationPages.kt](../app/src/main/java/dev/tunnelfusion/app/ConfigurationPages.kt) | 同一 `(controlUrl, hostname)` 密码框留空时保留内存中 `enrollmentKey`（配合主动预热快速落盘 `tailscaled.state`）；补齐订阅删除（含运行态保护）、URL 刷新与流量配额头解析 |
@@ -35,17 +35,19 @@
 - `github.com/metacubex/mihomo/component/{ca, dialer, resolver}`（且上游 `outbound` 包的 `init()` 仍会自动完成 Android `anet` 网卡枚举钩子注册）
 
 通过新增 `core/mobile/tailnet_outbound.go` 自建 `managedTailnet`：
-1. **统一 `Start` 与 `Reconfigure` 的配置路径**：
-   - 在 [plan.go](../core/mobile/plan.go) 的 `addTailnet` 中，不再向 `raw.Proxy` 写入 `"type": "tailscale"`，而是**始终写入轻量占位节点**：
-     ```go
-     raw.Proxy = append(raw.Proxy, map[string]any{
-     	"name": tailnetProxy, "type": "direct", "udp": true,
-     })
-     ```
-   - 组网真实参数保存在 `Plan.tailnet *tailnetSettings` 与 `Plan.tailnetIdentity [32]byte` 中。原先为规避重复注册而编写的 `Plan.reloadConfig()` 特殊克隆逻辑可以直接删除。
-2. **实例注入、复用与主动异步预热**：
-   - `Start` 时：若 `plan.tailnet != nil`，创建 `*managedTailnet`，用 `adapter.NewProxy(managed)` 替换 `cfg.Proxies[tailnetProxy]`，并在 `executor.ApplyConfig(cfg, true)` 后调用 `managed.StartAsync()` **后台主动连接协调器**（消除首次访问内网才握手的延迟，使预授权密钥在数秒内完成注册落盘，同时第一时间暴露密钥过期问题）。
-   - `Reconfigure` 时：若新旧 `plan.tailnetIdentity` 相同，直接将正在运行的 `activeTailnet` 注入新 `cfg.Proxies[tailnetProxy]`；若组网参数变化或关闭，安全 `Close()` 旧实例并按需启动新实例。
+1. **解析期零占位节点（彻底杜绝 `direct` 占位引用残留，统一 `Start` 与 `Reconfigure`）**：
+   - 在 [plan.go](../core/mobile/plan.go) 的 `addTailnet` 中，**不再向 `raw.Proxy` 写入任何 `tailscale` 或 `direct` 占位节点，也不向 `raw.Rule` 提前拼入指向 `tailnetProxy` 的字符串规则**。
+   - 组网参数保存在 `Plan.tailnet *tailnetSettings`、`Plan.tailnetIdentity [32]byte` 与待前置的组网规则描述 `Plan.tailnetRules` 中（注：`raw.DNS.NameServerPolicy` 中的 `"ts://TunnelFusion-Tailnet"` 在 `mihomo/config.parseNameServer` 中仅记录代理名字符串、按名称延迟查找，**不要求 `raw.Proxy` 存在同名节点**；原先的 `Plan.reloadConfig()` 也可直接删除）。
+   - 在 `parsePlan(plan)` 中，先对纯净的 `plan.raw` 执行 `cfg, err := config.ParseRawConfig(plan.raw)`；**仅当候选解析完全成功后**，才通过公开的 `github.com/metacubex/mihomo/rules.ParseRule(tp, payload, tailnetProxy, params, cfg.SubRules)` 构造组网 `C.Rule` 切片并前置拼入 `cfg.Rules`。
+2. **解耦组网参数变化与 TUN 拓扑变化（无副作用候选解析 & 同 `StateDir` 安全轮换）**：
+   - **放宽 `CanReconfigure()` 判定**：去掉 `plan.tailnetIdentity == activePlan.tailnetIdentity` 限制，只要 `plan.InterfaceSignature() == activePlan.InterfaceSignature()`（即 Android TUN 的路由网段与 `SearchDomains` 未变，例如仅更换了 `authKey`、`hostname` 或 `controlUrl`）且代理配置满足 `supportsHotReload`，即可在不重建 Android TUN 的前提下热替换组网实例。
+   - **候选解析失败零副作用**：由于 `config.ParseRawConfig(plan.raw)` 阶段完全不创建 `managedTailnet` 也不调用 `dns.RegisterTailscaleDnsClient`，若新 YAML 解析报错返回，正在运行的旧 `activeTailnet` 及其 DNS 注册天然保持完好。
+   - **组网实例替换严格时序（防止同 `StateDir` 的 `tailscaled.state` 文件锁冲突）**：
+     1. 若 `plan.tailnetIdentity == activePlan.tailnetIdentity`：直接复用 `activeTailnet`，令 `cfg.Proxies[tailnetProxy] = adapter.NewProxy(activeTailnet)`；
+     2. 若 `plan.tailnetIdentity != activePlan.tailnetIdentity`：先调用 `newManagedTailnet(...)` 仅完成内存结构体初始化与新 DNS 器注册（`dns.RegisterTailscaleDnsClient` 内部使用单调递增 `id`，后续旧实例注销时不会误删新实例注册），**此时暂不启动 `tsnet.Server`**；
+     3. 执行 `executor.ApplyConfig(cfg, true)` 切换流量指向；
+     4. 调用 `retireConfig` 执行 `oldTailnet.Close()`，确保释放旧连接与磁盘 `tailscaled.state` 锁；
+     5. 最后对新实例调用 `nextTailnet.StartAsync()` 后台主动连接协调器。
 3. **物理切网毫秒级唤醒 Magicsock**：
    - 在 [network_android.go](../core/mobile/network_android.go) 的 `updateNetwork` 末尾，不仅更新 `netmon.UpdateLastKnownDefaultRouteInterface` 与 `Gateway`，还直接向运行中的 `tsnet.Server` 注入链路变更事件：
      ```go
@@ -108,14 +110,15 @@ type managedTailnet struct {
 
 ---
 
-### 2. 转发模式动态切换与 `GLOBAL` 候选池内核级隔离
+### 2. 转发模式动态切换与解析期候选池源头隔离
 
-#### 2.1 从内核 `GLOBAL` 策略组彻底剥离 `TunnelFusion-Tailnet`
-`config.ParseRawConfig` 解析完成后，会自动将所有代理节点收集进 `cfg.Providers[provider.ReservedName]` 供内置 `GLOBAL` 策略组使用。为防止公网 `GLOBAL` 模式或包含全部节点的策略组把公网流量导入组网通道，在 [runtime_android.go](../core/mobile/runtime_android.go) 的 `attachManagedTailnet(cfg, ...)` 中执行**内核级剥离**：
+#### 2.1 从配置解析源头隔绝 `GLOBAL`、`include-all` 与显式引用
+若在 `raw.Proxy` 中放入 `direct` 占位节点，`mihomo` 的 `parseProxies` 在解析期就会将该占位指针拷贝进 `AllProxies`、所有 `include-all` / `include-all-proxies` 策略组的私有 `CompatibleProvider` 以及内置 `GLOBAL` 组中，事后仅替换 `cfg.Proxies[tailnetProxy]` 会导致自动收录组残留 `direct` 引用而将公网流量误作直连放行。
 
-1. `cfg.Proxies[tailnetProxy] = adapter.NewProxy(managed)`（供置顶的 `IP-CIDR` / `DOMAIN-SUFFIX` 规则直接命中）。
-2. 从 `cfg.Providers[provider.ReservedName]` 乃至任何引用了 `tailnetProxy` 的策略组底层切片中**移除** `tailnetProxy` 占位项（而非像之前那样把它替换进去），并在 `GLOBAL` 当前默认选中了 `tailnetProxy` 时回退到 `DIRECT` 或首个真实代理节点。
-3. 结果：`TunnelFusion-Tailnet` 在内核中仅作为专属路由目标存在，永远不会出现在任何面向用户的策略组列表或 `GLOBAL` 出口候选中。
+采用第 1.1 节的 **「解析前零占位、解析后注入」** 方案后，该隐患从源头彻底根除：
+1. **显式引用拦截**：`BuildPlan` 检查用户 YAML 的 `proxies`、`proxy-groups` 不能声明保留名 `TunnelFusion-Tailnet`；同时因为解析期 `raw.Proxy` 中根本不存在 `TunnelFusion-Tailnet`，任何在策略组 `proxies:`、`dialer-proxy:`、`empty-fallback:` 或用户自定义 `rules:` 中显式引用 `TunnelFusion-Tailnet` 的配置都会在 `config.ParseRawConfig` 阶段直接报错拒绝。
+2. **自动收录组与 `GLOBAL` 天然纯净**：解析期 `AllProxies` 与 `cfg.Providers[provider.ReservedName]`（`GLOBAL` 组提供者）完全不包含 `TunnelFusion-Tailnet`，甚至连带 `include-all: true` 的第三方订阅也因此可以直接支持免断流热更新（`supportsHotReload` 无需再拦截 `include-all`）。
+3. **后置专属绑定**：`config.ParseRawConfig` 完成后，仅将 `adapter.NewProxy(managed)` 写入 `cfg.Proxies[tailnetProxy]` 并将 `rules.ParseRule` 生成的组网规则置顶插入 `cfg.Rules`（注意当 `limitPublicIPv6` 开启时，`IP-CIDR6,::/0,REJECT,no-resolve` 置于组网规则之后、用户规则之前）。`TunnelFusion-Tailnet` 仅能被置顶组网规则与 `ts://` DNS 策略命中，绝无可能成为任何公网策略组的出口。
 
 #### 2.2 一等公民的 `routingMode` 覆盖机制
 由于 `tunnel.SetMode(Global/Direct)` 会直接短路规则引擎导致组网规则和 `limitPublicIPv6` 失效，转发模式切换通过 `Plan` 合成层原生支持：
@@ -156,11 +159,11 @@ raw.Profile.StoreSelected = false
 3. **策略组并发测速 `URLTestGroup(group, url string, timeoutMs int64) (string, error)`**：
    - 默认测速地址 `https://www.gstatic.com/generate_204`，超时默认 `5000ms`；
    - 对目标策略组内节点使用受控并发（如信号量 `8`）调用 `proxy.URLTest(ctx, url, expectedStatus)`，返回最新 `{ nodeName: delayMs }` JSON 映射。
-4. **双层选点一致性保障**：
-   - **宿主配置层**：`TunnelConfig` 新增 `selectedProxies: Map<String, String> = emptyMap()`；`:app` 的 `Profile` 模型持久化 `selectedProxies: Map<String, String>`（按订阅 ID 严格隔离）。
+4. **按 `profileId` 隔离的双层选点一致性保障（杜绝跨订阅同名组串台）**：
+   - **宿主配置层**：`TunnelConfig` 与 Go `settings` / `Plan` 新增 `profileId: String? = null` 及 `selectedProxies: Map<String, String> = emptyMap()`；`:app` 的 `Profile` 模型按订阅 ID 独立持久化 `selectedProxies`（用户在 UI 调用 `selectProxy` 切节点成功后同步更新当前 `Profile.selectedProxies`）。
    - **内核应用层**：
-     - `Reconfigure()` 时：先采集 `old.Proxies` 中所有 `SelectAble` 的当前选点作为基底，再叠加本次 `Plan` 传入的 `selectedProxies`，在 `executor.ApplyConfig(cfg, true)` 后对新 `cfg.Proxies` 逐一重放有效选点；
-     - `Start()` 时：在 `executor.ApplyConfig(cfg, true)` 后重放 `Plan` 传入的 `selectedProxies`。
+     - `Reconfigure()` 时：**仅当 `plan.profileId != "" && plan.profileId == activePlan.profileId`（同一订阅内刷新、切转发模式或改组网参数）时**，才先采集 `old.Proxies` 中各 `SelectAble` 的当前运行选点作为基底并叠加 `plan.selectedProxies`；**当 `profileId` 变化（切换到另一份订阅）时，绝不继承 `old.Proxies` 的内存选点**，仅在目标订阅默认选点之上重放目标订阅自己的 `plan.selectedProxies`；
+     - `Start()` 时：在 `executor.ApplyConfig(cfg, true)` 后仅重放 `plan.selectedProxies`。
 
 ---
 
@@ -278,9 +281,10 @@ raw.Profile.StoreSelected = false
 1. **Step 1：核心层 `managedTailnet` + `GLOBAL` 隔离 + `routingMode` / `proxies` / `observability` Go 接口**
    - 新增 `core/mobile/tailnet_outbound.go`、`core/mobile/proxies.go`、`core/mobile/observability.go` 及对应 `_test.go`；
    - 单元测试验证：
-     - `GLOBAL` 组候选节点中不包含 `TunnelFusion-Tailnet`；
+     - `GLOBAL` 组、`include-all` / `include-all-proxies` 自动收录组中均不包含 `TunnelFusion-Tailnet` 或任何残留 `direct` 占位节点，且显式引用 `TunnelFusion-Tailnet` 的配置在解析期被拒绝；
      - `routingMode` 为 `global` / `direct` 时，组网 CIDR 与域名规则依旧置顶生效；
-     - `Reconfigure` 前后同一 `tailnetIdentity` 的 `*managedTailnet` 指针保持不变，且 `SelectAble` 策略组的已选节点不会重置。
+     - `Reconfigure` 在同一 `profileId` 下继承已选节点，在切换不同 `profileId` 时不继承旧订阅选点（仅恢复目标订阅自身的 `selectedProxies`）；
+     - 同一 `InterfaceSignature` 下变更 `tailnetIdentity` 可通过 `Reconfigure` 热替换组网实例，且候选配置解析失败时旧组网实例与 `ts://` DNS 注册保持完好。
 2. **Step 2：`:android` SDK 扩展（`AppRouting` 签名闭环 + 状态/统计/策略组/连接/日志 Kotlin 封装）**
    - 扩展 `TunnelConfig`、`FusionVpn` suspend / 只读查询接口与 `FusionVpnService` 的 `BuilderKey` 判定；
    - 验证修改 `AppRouting` 包列表时能正确跳过 `canReconfigure` 重建 TUN 接口，且 `OnlySelected` 自动剔除宿主自身包名。

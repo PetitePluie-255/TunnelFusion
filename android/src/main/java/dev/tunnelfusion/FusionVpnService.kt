@@ -2,6 +2,7 @@ package dev.tunnelfusion
 
 import android.app.Notification
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Handler
@@ -18,6 +19,7 @@ class FusionVpnService : VpnService() {
             worker.execute { syncNetwork() }
         }
     }
+    private var activeBuilderKey: BuilderKey? = null
     private var activeRequest: FusionVpn.Request? = null
     private var appliedNetwork: PhysicalNetwork? = null
     private var lastStartId = 0
@@ -50,7 +52,9 @@ class FusionVpnService : VpnService() {
         try {
             val plan = Mobile.buildPlan(request.config.json())
             if (FusionVpn.desired !== request) return
-            if (owner === this && plan.canReconfigure()) {
+            val builder = Builder().setSession("TunnelFusion").setMtu(plan.mtu().toInt())
+            val builderKey = builder.configureApps(request.config.appRouting, plan.mtu().toInt())
+            if (owner === this && builderKey == activeBuilderKey && plan.canReconfigure()) {
                 plan.reconfigure()
                 activeRequest = request
                 reportRunning(request)
@@ -58,8 +62,7 @@ class FusionVpnService : VpnService() {
             }
             val network = networks.snapshot()
             owner?.closeTunnel()
-            val builder = Builder().setSession("TunnelFusion").setMtu(plan.mtu().toInt())
-                .setBlocking(false)
+            builder.setBlocking(false)
                 .addCidr(plan.address4(), Builder::addAddress)
                 .addCidr(plan.address6(), Builder::addAddress)
                 .addDnsServer(plan.nameServer4())
@@ -74,6 +77,7 @@ class FusionVpnService : VpnService() {
                     network.interfaceName, network.gateway, network.dnsCsv,
                 )
                 owner = this
+                activeBuilderKey = builderKey
                 activeRequest = request
                 syncNetwork(network)
             }
@@ -101,6 +105,27 @@ class FusionVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    private data class BuilderKey(val onlySelected: Boolean, val packages: Set<String>, val mtu: Int)
+
+    private fun Builder.configureApps(routing: AppRouting, mtu: Int): BuilderKey {
+        val onlySelected = routing is AppRouting.OnlySelected
+        val configured = when (routing) {
+            AppRouting.All -> emptySet()
+            is AppRouting.BypassSelected -> routing.packages
+            is AppRouting.OnlySelected -> routing.packages - packageName
+        }
+        val installed = configured.filterTo(mutableSetOf()) { name ->
+            try {
+                if (onlySelected) addAllowedApplication(name) else addDisallowedApplication(name)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+        require(!onlySelected || installed.isNotEmpty()) { "Select at least one installed application for the VPN" }
+        return BuilderKey(onlySelected, installed, mtu)
     }
 
     private fun Builder.addCidr(cidr: String, add: Builder.(InetAddress, Int) -> Builder): Builder {
@@ -160,6 +185,7 @@ class FusionVpnService : VpnService() {
         if (owner === this) {
             Mobile.stop()
             owner = null
+            activeBuilderKey = null
             activeRequest = null
             appliedNetwork = null
         }

@@ -55,6 +55,9 @@ func updateNetwork(ifName, gateway, systemDNS string) {
 	netmon.UpdateLastKnownDefaultRouteInterface(ifName)
 	netmon.UpdateLastKnownDefaultGateway(gateway)
 	dns.FlushCacheWithDefaultResolver()
+	if activeTailnet != nil {
+		activeTailnet.notifyNetworkChange()
+	}
 }
 
 func init() {

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.tunnelfusion.AppRouting
+import dev.tunnelfusion.ProxyRoutingMode
 import dev.tunnelfusion.FusionVpn
 import dev.tunnelfusion.TunnelConfig
 import dev.tunnelfusion.TunnelMode
@@ -17,7 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class Page(val title: String) {
-    Home("首页"), Proxy("代理"), Tailnet("组网"), Settings("设置"),
+    Home("总览"), Proxy("代理"), Tailnet("组网"), Settings("设置"),
 }
 
 internal fun TunnelMode?.hasProxy() = this == TunnelMode.PROXY || this == TunnelMode.PROXY_AND_TAILNET
@@ -64,6 +66,7 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
                     is TunnelState.Running -> if (current.mode == request.config.mode) {
                         applying = null
                         enrollmentKey = request.authKey
+                        proxyRevision.value++
                         busy.value = true
                         try {
                             if (!persist(request.settings)) {
@@ -137,12 +140,12 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
 
     fun importUrl(url: String, completed: () -> Unit) {
         work {
-            val (name, yaml) = withContext(Dispatchers.IO) { downloadProfile(url) }
-            if (addProfile(name, yaml)) completed()
+            val downloaded = withContext(Dispatchers.IO) { downloadProfile(url) }
+            if (addProfile(downloaded.name, downloaded.yaml, url.trim(), downloaded.quota)) completed()
         }
     }
 
-    private suspend fun addProfile(name: String, raw: String): Boolean {
+    private suspend fun addProfile(name: String, raw: String, sourceUrl: String? = null, quota: Quota? = null): Boolean {
         val yaml = raw.removePrefix("\uFEFF")
         require(yaml.toByteArray().size <= maxProfileBytes) { "YAML 文件超过 2 MB" }
         try {
@@ -154,7 +157,7 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
         val profile = Profile(
             UUID.randomUUID().toString(),
             name.trim().removeSuffix(".yaml").removeSuffix(".yml").take(80).ifBlank { "本地配置" },
-            yaml,
+            yaml, sourceUrl, System.currentTimeMillis(), quota,
         )
         val current = settings.value
         val added = persist(current.copy(
@@ -167,7 +170,9 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveEnrollment(entry: Enrollment, key: String, authorize: (Intent) -> Unit) {
         work {
-            val auth = key.ifBlank { null }
+            val previous = settings.value.enrollment
+            val sameIdentity = previous != null && previous.controlUrl == entry.controlUrl && previous.hostname == entry.hostname
+            val auth = key.ifBlank { null } ?: enrollmentKey.takeIf { sameIdentity }
             val problems = FusionVpn.validateTailnetConfig(entry.config(auth))
             formErrors.value = problems
             if (problems.isNotEmpty()) return@work
@@ -208,6 +213,77 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    val proxyRevision = MutableStateFlow(0)
+
+    fun chooseProxy(group: String, member: String) {
+        work {
+            val current = settings.value
+            val profile = current.selected ?: return@work
+            FusionVpn.selectProxy(group, member)
+            persist(current.copy(profiles = current.profiles.map {
+                if (it.id == profile.id) it.copy(selectedProxies = it.selectedProxies + (group to member)) else it
+            }))
+            proxyRevision.value++
+        }
+    }
+
+    fun testProxyGroup(group: String) {
+        work {
+            FusionVpn.urlTestGroup(group)
+            proxyRevision.value++
+        }
+    }
+
+    fun refreshProfile(profile: Profile, authorize: (Intent) -> Unit) {
+        work {
+            val url = profile.sourceUrl ?: return@work
+            val data = withContext(Dispatchers.IO) { downloadProfile(url) }
+            FusionVpn.validateProxyProfile(data.yaml)
+            val current = settings.value
+            val updated = current.copy(profiles = current.profiles.map {
+                if (it.id == profile.id) it.copy(yaml = data.yaml, quota = data.quota, updatedAtMillis = System.currentTimeMillis()) else it
+            })
+            if (profile.id == current.selectedId && state.value.activeMode().hasProxy()) {
+                applySettings(updated, authorize)
+            } else if (persist(updated)) {
+                notice.value = "订阅已更新"
+            }
+        }
+    }
+
+    fun deleteProfile(id: String) {
+        work {
+            val current = settings.value
+            if (id == current.selectedId && state.value.activeMode().hasProxy()) {
+                error("请先切换订阅或关闭代理通路")
+            }
+            val profiles = current.profiles.filterNot { it.id == id }
+            persist(current.copy(profiles = profiles, selectedId = if (id == current.selectedId) profiles.firstOrNull()?.id else current.selectedId))
+        }
+    }
+
+    fun setRoutingMode(mode: ProxyRoutingMode, authorize: (Intent) -> Unit) =
+        work { applySettings(settings.value.copy(routingMode = mode), authorize) }
+
+    fun updateVpnSettings(routing: AppRouting, mtu: Int, authorize: (Intent) -> Unit) =
+        work { applySettings(settings.value.copy(appRouting = routing, mtu = mtu), authorize) }
+
+    fun adoptRoute(route: String, authorize: (Intent) -> Unit) {
+        val enrollment = settings.value.enrollment ?: return
+        saveEnrollment(enrollment.copy(routes = (enrollment.routes + route).distinct()), "", authorize)
+    }
+
+    fun closeFlow(id: String?) {
+        work {
+            if (id == null) FusionVpn.closeAllConnections() else FusionVpn.closeConnection(id)
+        }
+    }
+
+    private suspend fun applySettings(updated: HostSettings, authorize: (Intent) -> Unit) {
+        val mode = state.value.activeMode()
+        if (mode == null) persist(updated) else request(updated, enrollmentKey, mode.hasProxy(), mode.hasTailnet(), authorize)
+    }
+
     fun selectTheme(theme: String) {
         work { persist(settings.value.copy(theme = theme)) }
     }
@@ -244,6 +320,11 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
             TunnelConfig(
                 proxyYaml = settings.selected?.yaml?.takeIf { wantsProxy },
                 tailnet = settings.enrollment?.takeIf { wantsTailnet }?.config(authKey),
+                profileId = settings.selectedId?.takeIf { wantsProxy },
+                selectedProxies = settings.selected?.selectedProxies.orEmpty(),
+                routingMode = settings.routingMode,
+                appRouting = settings.appRouting,
+                mtu = settings.mtu,
             ),
             settings,
             authKey,
@@ -291,7 +372,7 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
                 if (error is CancellationException) throw error
                 notice.value = error.message?.takeIf {
                     it.startsWith("请输入") || it.startsWith("订阅下载失败") ||
-                        it.startsWith("YAML 文件") || it.startsWith("无法") || it.startsWith("该组网")
+                        it.startsWith("YAML 文件") || it.startsWith("无法") || it.startsWith("该组网") || it.startsWith("请先")
                 } ?: "操作未完成，请检查输入后重试"
             } finally {
                 busy.value = false

@@ -32,10 +32,29 @@ class TailnetConfig(
         .put("subnetRoutes", JSONArray(subnetRoutes))
 }
 
+enum class ProxyRoutingMode { FOLLOW_PROFILE, RULE, GLOBAL, DIRECT }
+
+sealed interface AppRouting {
+    data object All : AppRouting
+    data class BypassSelected(val packages: Set<String>) : AppRouting
+    data class OnlySelected(val packages: Set<String>) : AppRouting
+}
+
 class TunnelConfig(
     val proxyYaml: String? = null,
     val tailnet: TailnetConfig? = null,
+    val profileId: String? = null,
+    selectedProxies: Map<String, String> = emptyMap(),
+    val routingMode: ProxyRoutingMode = ProxyRoutingMode.FOLLOW_PROFILE,
+    appRouting: AppRouting = AppRouting.All,
+    val mtu: Int = 1500,
 ) {
+    val selectedProxies = selectedProxies.toMap()
+    val appRouting = when (appRouting) {
+        AppRouting.All -> appRouting
+        is AppRouting.BypassSelected -> appRouting.copy(packages = appRouting.packages.toSet())
+        is AppRouting.OnlySelected -> appRouting.copy(packages = appRouting.packages.toSet())
+    }
     val mode = when {
         proxyYaml != null && tailnet != null -> TunnelMode.PROXY_AND_TAILNET
         proxyYaml != null -> TunnelMode.PROXY
@@ -46,6 +65,10 @@ class TunnelConfig(
     internal fun json() = JSONObject()
         .put("proxyYaml", proxyYaml ?: JSONObject.NULL)
         .put("tailnet", tailnet?.json() ?: JSONObject.NULL)
+        .put("profileId", profileId ?: JSONObject.NULL)
+        .put("selectedProxies", JSONObject(selectedProxies))
+        .put("routingMode", routingMode.name.lowercase())
+        .put("mtu", mtu)
         .toString()
 }
 
@@ -100,6 +123,18 @@ object FusionVpn {
         withContext(Dispatchers.IO) {
             Mobile.resetTailnetState(context.tunnelHome.absolutePath, controlUrl, hostname)
         }
+
+    suspend fun tailnetStatus(): String = withContext(Dispatchers.IO) { Mobile.tailnetStatus() }
+    suspend fun trafficSummary(): String = withContext(Dispatchers.IO) { Mobile.trafficSummary() }
+    suspend fun connectionsSnapshot(): String = withContext(Dispatchers.IO) { Mobile.connectionsSnapshot() }
+    suspend fun closeConnection(id: String): Boolean = withContext(Dispatchers.IO) { Mobile.closeConnection(id) }
+    suspend fun closeAllConnections(): Long = withContext(Dispatchers.IO) { Mobile.closeAllConnections() }
+    suspend fun proxyGroups(): String = withContext(Dispatchers.IO) { Mobile.proxyGroups() }
+    suspend fun selectProxy(group: String, member: String) = withContext(Dispatchers.IO) { Mobile.selectProxy(group, member) }
+    suspend fun urlTestGroup(group: String, url: String = "", timeoutMs: Long = 5000): String =
+        withContext(Dispatchers.IO) { Mobile.urlTestGroup(group, url, timeoutMs) }
+    suspend fun readLogs(afterSequence: Long): String = withContext(Dispatchers.IO) { Mobile.readLogs(afterSequence) }
+    suspend fun clearLogs() = withContext(Dispatchers.IO) { Mobile.clearLogs() }
 
     fun prepare(context: Context): Intent? = VpnService.prepare(context)
 

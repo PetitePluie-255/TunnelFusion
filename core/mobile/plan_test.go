@@ -3,15 +3,19 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/metacubex/mihomo/config"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/dns"
 	_ "github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/tunnel"
+	D "github.com/miekg/dns"
 )
 
 const profile = `mode: rule
@@ -73,8 +77,8 @@ func TestModesUseOneRoutingPlan(t *testing.T) {
 				t.Errorf("missing tailnet or DNS route: %v", routes)
 			}
 			if test.tailnet != nil {
-				if got := plan.raw.Rule[0]; got != "IP-CIDR,100.64.0.0/10,"+tailnetProxy+",no-resolve" {
-					t.Errorf("tailnet rules lost precedence: %s", got)
+				if len(plan.raw.Proxy) != 0 || strings.Contains(strings.Join(plan.raw.Rule, ","), tailnetProxy) {
+					t.Fatal("managed Tailnet leaked into the candidate parser")
 				}
 				if name, _ := plan.raw.DNS.NameServerPolicy.Get("+.internal.example.org"); name != "ts://"+tailnetProxy {
 					t.Errorf("unexpected split DNS target: %v", name)
@@ -86,9 +90,13 @@ func TestModesUseOneRoutingPlan(t *testing.T) {
 				t.Error("profile rule lost")
 			}
 			C.SetHomeDir(t.TempDir())
-			cfg, err := config.ParseRawConfig(plan.raw)
+			cfg, err := plan.parse()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if test.tailnet != nil && (cfg.Rules[0].Adapter() != tailnetProxy ||
+				cfg.Rules[0].Payload() != "100.64.0.0/10") {
+				t.Fatal("managed Tailnet rules must be first after parsing")
 			}
 			for _, proxy := range cfg.Proxies {
 				_ = proxy.Close()
@@ -164,43 +172,125 @@ func TestIPv4OnlyProxyDoesNotBypassVPNWithIPv6(t *testing.T) {
 			t.Fatal("proxy-only mode enabled IPv6 against the profile setting")
 		}
 		if tailnet != nil {
-			v6Tailnet := slices.Index(plan.raw.Rule, "IP-CIDR6,fd7a:115c:a1e0::/48,"+tailnetProxy+",no-resolve")
-			if v6Tailnet < 0 || v6Tailnet >= rejectedAt || !plan.raw.DNS.IPv6 {
-				t.Fatalf("tailnet IPv6 was blocked or lost its AAAA records: %v", plan.raw.Rule)
+			cfg, err := plan.parse()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules := cfg.Rules
+			if rules[1].Adapter() != tailnetProxy || rules[1].Payload() != "fd7a:115c:a1e0::/48" ||
+				rules[len(rules)-2].Adapter() != "REJECT" || !plan.raw.DNS.IPv6 {
+				t.Fatal("Tailnet IPv6 must precede the rejection of public IPv6")
 			}
 		}
 	}
 }
 
-func TestReloadCandidateDoesNotOverwriteLiveTailnetRegistration(t *testing.T) {
+func TestManagedTailnetNeverEntersCandidatePools(t *testing.T) {
 	C.SetHomeDir(t.TempDir())
-	plan := buildTestPlan(t, nil, testTailnet())
-	original, err := config.ParseRawConfig(plan.raw)
+	yaml := `proxies:
+  - {name: node, type: direct}
+proxy-groups:
+  - {name: All, type: select, include-all: true}
+  - {name: Proxies, type: select, include-all-proxies: true}
+rules: ["MATCH,All"]
+`
+	plan := buildTestPlan(t, &yaml, testTailnet())
+	if !supportsHotReload(plan.raw) {
+		t.Fatal("automatic groups no longer require a cold restart")
+	}
+	cfg, err := plan.parse()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer original.Proxies[tailnetProxy].Close()
-	if original.Proxies[tailnetProxy].Type() != C.Tailscale {
-		t.Fatal("managed outbound is not a Tailscale adapter")
+	if cfg.Proxies[tailnetProxy] != nil {
+		t.Fatal("candidate parsed a managed outbound")
 	}
+	for _, name := range []string{"GLOBAL", "All", "Proxies"} {
+		group := cfg.Proxies[name].Adapter().(outboundgroup.ProxyGroup)
+		for _, member := range group.Proxies() {
+			if member.Name() == tailnetProxy {
+				t.Errorf("managed outbound in %s", name)
+			}
+		}
+	}
+}
 
-	candidate, keepTailnet := plan.reloadConfig()
-	if !keepTailnet || plan.raw.Proxy[0]["type"] != "tailscale" {
-		t.Fatal("candidate did not preserve the live plan")
+func TestReservedTargetRejectedEvenWithDirectMode(t *testing.T) {
+	for _, yaml := range []string{
+		"mode: direct\nrules: ['MATCH,TunnelFusion-Tailnet']",
+		"proxy-groups: [{name: x,type: select,proxies: [TunnelFusion-Tailnet]}]",
+	} {
+		payload, err := json.Marshal(settings{ProxyYAML: &yaml, Tailnet: testTailnet()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BuildPlan(string(payload)); err == nil {
+			t.Fatal("an explicit reference to the reserved outbound was accepted")
+		}
 	}
-	candidate.Rule = append(candidate.Rule, "MATCH,nonexistent-outbound")
-	if _, err := config.ParseRawConfig(candidate); err == nil {
+}
+
+func TestSelectionsFollowProfileIdentity(t *testing.T) {
+	yaml := `proxies: [{name: node, type: direct}]
+proxy-groups: [{name: Same, type: select, proxies: [DIRECT, node]}]
+rules: ["MATCH,Same"]
+`
+	old := buildTestPlan(t, &yaml, nil)
+	old.profileID = "profile-a"
+	cfg, err := old.parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreSelections(cfg, map[string]string{"Same": "node"})
+	if got := selectionsFor(&Plan{profileID: "profile-a"}, old, cfg)["Same"]; got != "node" {
+		t.Errorf("same profile forgot selection: %q", got)
+	}
+	if got := selectionsFor(&Plan{profileID: "profile-b"}, old, cfg)["Same"]; got != "" {
+		t.Errorf("cross profile selection leaked: %q", got)
+	}
+	if got := selectionsFor(&Plan{profileID: "profile-b", selectedProxies: map[string]string{"Same": "DIRECT"}}, old, cfg)["Same"]; got != "DIRECT" {
+		t.Errorf("target profile selection not carried: %q", got)
+	}
+}
+
+func TestTailnetIdentityDoesNotChangePhysicalTopology(t *testing.T) {
+	old := buildTestPlan(t, nil, testTailnet())
+	settings := testTailnet()
+	settings.AuthKey = "replacement"
+	next := buildTestPlan(t, nil, settings)
+	if old.tailnetIdentity == next.tailnetIdentity || old.InterfaceSignature() != next.InterfaceSignature() {
+		t.Fatal("an identity change must not change the TUN signature")
+	}
+	if old.stateDir != next.stateDir {
+		t.Fatal("same server and hostname must retain their state directory")
+	}
+}
+
+type testTailnetDNS struct{}
+
+func (testTailnetDNS) Address() string  { return "test-tailnet" }
+func (testTailnetDNS) ResetConnection() {}
+func (testTailnetDNS) ExchangeContext(_ context.Context, query *D.Msg) (*D.Msg, error) {
+	reply := new(D.Msg).SetReply(query)
+	reply.Answer = []D.RR{&D.A{
+		Hdr: D.RR_Header{Name: query.Question[0].Name, Rrtype: D.TypeA, Class: D.ClassINET},
+		A:   net.ParseIP("100.64.0.25").To4(),
+	}}
+	return reply, nil
+}
+
+func TestFailedCandidateLeavesLiveDNSRegistered(t *testing.T) {
+	unregister := dns.RegisterTailscaleDnsClient(tailnetProxy, testTailnetDNS{})
+	defer unregister()
+	yaml := `rules: ["MATCH,missing"]`
+	plan := buildTestPlan(t, &yaml, testTailnet())
+	if _, err := plan.parse(); err == nil {
 		t.Fatal("invalid candidate was accepted")
 	}
-	candidate.Rule = plan.raw.Rule
-	cfg, err := config.ParseRawConfig(candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Proxies[tailnetProxy].Type() != C.Direct {
-		t.Fatal("candidate parsed a new Tailscale node")
-	}
-	for _, proxy := range cfg.Proxies {
-		_ = proxy.Close()
+	res := dns.NewResolver(dns.Config{Main: []dns.NameServer{{Net: "tailscale", Addr: tailnetProxy}}})
+	query := new(D.Msg).SetQuestion("node.internal.example.org.", D.TypeA)
+	answer, err := res.ExchangeContext(context.Background(), query)
+	if err != nil || len(answer.Answer) != 1 || answer.Answer[0].(*D.A).A.String() != "100.64.0.25" {
+		t.Fatalf("live DNS registration was replaced: answer=%v, err=%v", answer, err)
 	}
 }

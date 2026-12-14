@@ -1,9 +1,11 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strings"
@@ -11,8 +13,9 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/metacubex/mihomo/adapter/provider"
+	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
@@ -37,6 +40,7 @@ var (
 	listener              *sing_tun.Listener
 	activeConfig          *config.Config
 	activePlan            *Plan
+	activeTailnet         *managedTailnet
 )
 
 func init() {
@@ -77,14 +81,14 @@ func (plan *Plan) Start(fd int, protector SocketProtector, home, ifName, gateway
 	C.SetHomeDir(home)
 	updateNetwork(ifName, gateway, systemDNS)
 	activeSocketProtector.Store(&protection{protector: protector})
-	cfg, err := parsePlan(plan.raw)
+	cfg, err := parsePlan(plan)
 	if err != nil {
 		activeSocketProtector.Store(nil)
 		return profileRejection("configuration", err)
 	}
-	activeConfig = cfg
-	activePlan = plan
-	executor.ApplyConfig(cfg, true)
+	node := attachTailnet(plan, cfg, nil)
+	activeConfig, activePlan, activeTailnet = cfg, plan, node
+	applyConfig(cfg, plan.selectedProxies)
 
 	dup, err := syscall.Dup(fd)
 	if err != nil {
@@ -101,18 +105,26 @@ func (plan *Plan) Start(fd int, protector SocketProtector, home, ifName, gateway
 		DNSHijack:      []string{net.JoinHostPort(dnsIPv4, "53"), net.JoinHostPort(dnsIPv6, "53")},
 		Inet4Address:   []netip.Prefix{netip.MustParsePrefix(tunIPv4)},
 		Inet6Address:   []netip.Prefix{netip.MustParsePrefix(tunIPv6)},
-		MTU:            mtu,
+		MTU:            uint32(plan.MTU()),
 		FileDescriptor: dup,
 	}, tunnel.Tunnel)
 	if err != nil {
 		stopLocked()
 		return fmt.Errorf("attach VPN interface: %w", err)
 	}
+	if node != nil {
+		node.startAsync()
+	}
 	return nil
 }
 
-func parsePlan(raw *config.RawConfig) (*config.Config, error) {
-	cfg, err := config.ParseRawConfig(raw)
+func parsePlan(plan *Plan) (*config.Config, error) {
+	physical := dialer.NewDialer(dialer.WithResolver(resolver.SystemResolver))
+	transport := &http.Transport{DialContext: physical.DialContext, DisableKeepAlives: true}
+	if err := prepareGeodata(context.Background(), plan.raw, &http.Client{Transport: transport}); err != nil {
+		return nil, err
+	}
+	cfg, err := plan.parse()
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +136,8 @@ func profileRejection(stage string, err error) error {
 	message := "mihomo rejected the routing " + stage
 	cause := err.Error()
 	switch {
+	case strings.HasPrefix(cause, "could not download "):
+		return err
 	case strings.HasPrefix(cause, "rules[") && strings.HasSuffix(cause, " not found"):
 		message += ": a rule references an undefined target"
 	case strings.HasPrefix(cause, "rules["):
@@ -145,9 +159,7 @@ func (plan *Plan) CanReconfigure() bool {
 func (plan *Plan) canReconfigure() bool {
 	return listener != nil && activePlan != nil &&
 		plan.InterfaceSignature() == activePlan.InterfaceSignature() &&
-		plan.tailnetIdentity == activePlan.tailnetIdentity &&
-		supportsHotReload(plan.raw, plan.tailnetIdentity != [32]byte{}) &&
-		supportsHotReload(activePlan.raw, activePlan.tailnetIdentity != [32]byte{})
+		supportsHotReload(plan.raw) && supportsHotReload(activePlan.raw)
 }
 
 func (plan *Plan) Reconfigure() error {
@@ -156,26 +168,54 @@ func (plan *Plan) Reconfigure() error {
 	if !plan.canReconfigure() {
 		return errors.New("configuration requires a new VPN interface")
 	}
-	raw, keepTailnet := plan.reloadConfig()
-	cfg, err := parsePlan(raw)
+	cfg, err := parsePlan(plan)
 	if err != nil {
 		return profileRejection("update", err)
 	}
 	old := activeConfig
+	oldTailnet := activeTailnet
+	keepTailnet := oldTailnet != nil && plan.tailnetIdentity == activePlan.tailnetIdentity
+	var existing *managedTailnet
 	if keepTailnet {
-		liveProxy := old.Proxies[tailnetProxy]
-		cfg.Proxies[tailnetProxy] = liveProxy
-		globalMembers := cfg.Providers[provider.ReservedName].Proxies()
-		for i, member := range globalMembers {
-			if member.Name() == tailnetProxy {
-				globalMembers[i] = liveProxy
-			}
-		}
+		existing = oldTailnet
 	}
-	executor.ApplyConfig(cfg, true)
-	activeConfig, activePlan = cfg, plan
+	nextTailnet := attachTailnet(plan, cfg, existing)
+	selections := selectionsFor(plan, activePlan, old)
+	applyConfig(cfg, selections)
+	activeConfig, activePlan, activeTailnet = cfg, plan, nextTailnet
 	retireConfig(old, keepTailnet)
+	if nextTailnet != nil {
+		nextTailnet.startAsync()
+	}
 	return nil
+}
+
+func attachTailnet(plan *Plan, cfg *config.Config, existing *managedTailnet) *managedTailnet {
+	if plan.tailnet == nil {
+		return nil
+	}
+	if existing != nil {
+		cfg.Proxies[tailnetProxy] = activeConfig.Proxies[tailnetProxy]
+		return existing
+	}
+	node := newManagedTailnet(plan)
+	cfg.Proxies[tailnetProxy] = adapter.NewProxy(node)
+	return node
+}
+
+func applyConfig(cfg *config.Config, selections map[string]string) {
+	executor.ApplyConfig(cfg, true)
+	restoreSelections(cfg, selections)
+}
+
+func TailnetStatus() string {
+	lifecycleMu.Lock()
+	node := activeTailnet
+	lifecycleMu.Unlock()
+	if node == nil {
+		return "{\"enabled\":false}"
+	}
+	return encodeOutput(node.status())
 }
 
 func Stop() {
@@ -198,7 +238,7 @@ func stopLocked() {
 		return true
 	})
 	retireConfig(activeConfig, false)
-	activeConfig, activePlan = nil, nil
+	activeConfig, activePlan, activeTailnet = nil, nil, nil
 	tunnel.UpdateProxies(nil, nil)
 	tunnel.UpdateRules(nil, nil, nil)
 	activeSocketProtector.Store(nil)
