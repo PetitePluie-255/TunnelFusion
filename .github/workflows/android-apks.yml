@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      signing: ${{ steps.assemble.outputs.signing }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -36,6 +38,7 @@ jobs:
           "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
 
       - name: Assemble release APKs
+        id: assemble
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -55,8 +58,10 @@ jobs:
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RELEASE_STORE_FILE"
             unset RELEASE_KEYSTORE_BASE64
             echo "APK_SIGNING=release" >> "$GITHUB_ENV"
+            echo "signing=release" >> "$GITHUB_OUTPUT"
           else
             echo "APK_SIGNING=debug-signed" >> "$GITHUB_ENV"
+            echo "signing=debug-signed" >> "$GITHUB_OUTPUT"
           fi
           ./gradlew --no-daemon :app:assembleRelease
 
@@ -104,3 +109,53 @@ jobs:
           path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-x86_64-${{ env.APK_SIGNING }}.apk
           archive: false
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: TunnelFusion-arm64-v8a-${{ needs.build.outputs.signing }}.apk
+          path: release-apks
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: TunnelFusion-armeabi-v7a-${{ needs.build.outputs.signing }}.apk
+          path: release-apks
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: TunnelFusion-x86_64-${{ needs.build.outputs.signing }}.apk
+          path: release-apks
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          apks=(release-apks/TunnelFusion-*.apk)
+          if (( ${#apks[@]} != 3 )); then
+            echo "Expected 3 APKs, found ${#apks[@]}: ${apks[*]}" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${apks[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            extra_flags=()
+            if [[ "$TAG" == *-* ]]; then
+              extra_flags+=(--prerelease)
+            fi
+            gh release create "$TAG" "${apks[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --verify-tag \
+              --generate-notes \
+              "${extra_flags[@]}"
+          fi

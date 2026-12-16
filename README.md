@@ -38,7 +38,7 @@ Debug APK 位于 `app/build/outputs/apk/debug/`。可用 `-PtunnelTargets=androi
 
 本地 Release 构建可通过 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS` 和 `RELEASE_KEY_PASSWORD` 使用正式签名库。签名库路径支持 `~/` 前缀。未配置签名库时使用本机 Debug 签名。
 
-GitHub 的 **Actions → Build Android APKs** 支持手动运行，推送 `v*` 标签也会触发。可在该次运行的 Artifacts 分别下载三个 APK，下载后可直接安装。正式签名需在仓库的 Actions secrets 配置 `RELEASE_KEYSTORE_BASE64`（签名库文件的 Base64 编码）、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS` 和 `RELEASE_KEY_PASSWORD`。没有配置这些值时，工作流会在 APK 文件名中标为 `debug-signed`。发布新版本前更新 `app/build.gradle.kts` 中的 `versionName`，并递增 `versionCode`。覆盖安装需要沿用同一个签名库。
+GitHub 的 **Actions → Build Android APKs** 支持手动运行，推送 `v*` 标签也会触发。三个 APK 会上传到该次运行的 Artifacts（可直接下载安装）；由 `v*` 标签触发时，还会自动创建或更新对应的 GitHub Release 并附上三个 APK 与变更说明。正式签名需在仓库的 Actions secrets 配置 `RELEASE_KEYSTORE_BASE64`（签名库文件的 Base64 编码）、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS` 和 `RELEASE_KEY_PASSWORD`。没有配置这些值时，工作流会在 APK 文件名中标为 `debug-signed`。发布新版本前更新 `app/build.gradle.kts` 中的 `versionName`，并递增 `versionCode`。覆盖安装需要沿用同一个签名库。
 
 先在「代理」导入 Mihomo YAML，或在「组网」填写协调服务器、设备名和可选的密钥、MagicDNS 后缀与子网。回到首页，打开需要的通路并完成系统 VPN 授权。首页的「组网路由已就绪」表示 Android 已安装路由。组网节点在 VPN 启动后于后台开始连接协调器。
 
