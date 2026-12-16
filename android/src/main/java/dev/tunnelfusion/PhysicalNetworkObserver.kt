@@ -13,6 +13,7 @@ internal data class PhysicalNetwork(
     val interfaceName: String,
     val gateway: String,
     val dnsCsv: String,
+    val privateDnsActive: Boolean,
 )
 
 internal class PhysicalNetworkObserver(
@@ -93,6 +94,7 @@ internal class PhysicalNetworkObserver(
             interfaceName = links?.interfaceName.orEmpty(),
             gateway = gateway?.hostAddress.orEmpty(),
             dnsCsv = links?.dnsServers?.mapNotNull { it.hostAddress }?.joinToString(",").orEmpty(),
+            privateDnsActive = Build.VERSION.SDK_INT >= 28 && links?.isPrivateDnsActive == true,
         )
     }
 }

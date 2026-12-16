@@ -1,7 +1,13 @@
 package dev.tunnelfusion.app
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -85,7 +92,7 @@ internal fun <T> visibleSnapshot(
     }
 }
 
-private fun JSONArray.rows() = List(length()) { optJSONObject(it) }.filterNotNull()
+internal fun JSONArray.rows() = List(length()) { optJSONObject(it) }.filterNotNull()
 private fun JSONArray.strings() = List(length()) { optString(it) }.filter(String::isNotEmpty)
 private fun JSONObject.rows(key: String) = optJSONArray(key)?.rows().orEmpty()
 private fun JSONObject.strings(key: String) = optJSONArray(key)?.strings().orEmpty()
@@ -158,6 +165,10 @@ private fun GroupPage(
             }
         }
         Capsule("测速", !blocked, Proxy) { model.testProxyGroup(name) }
+    }
+    proxyExitLabel(group)?.takeIf { group.optString("exit").isNotBlank() }?.let {
+        Text("当前出口  $it", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
     }
     Column(Modifier.fillMaxWidth()) {
         Hairline()
@@ -251,9 +262,51 @@ private fun ConnectionsPage(running: Boolean, blocked: Boolean, model: HostModel
     }
 }
 
+internal fun proxyExitLabel(group: JSONObject): String? {
+    val selected = group.optString("now").ifBlank { return null }
+    val exit = group.optString("exit").ifBlank { return selected }
+    return if (selected == exit) selected else "$selected（$exit）"
+}
+
+@Composable
+internal fun TailnetLoginActions(raw: String, openEnrollment: () -> Unit) {
+    val context = LocalContext.current
+    val uri = remember(raw) {
+        Uri.parse(raw).takeIf { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null }
+    }
+    var feedback by remember(uri) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (uri != null) {
+            Button(onClick = {
+                val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                feedback = if (runCatching { context.startActivity(intent) }.isSuccess) ""
+                    else "系统无法打开登录链接。可以复制链接后在浏览器中打开。"
+            }) { Text("打开浏览器完成组网登录") }
+            TextButton(onClick = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                if (clipboard != null) {
+                    val clip = ClipData.newPlainText("组网登录链接", uri.toString())
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                    }
+                    clipboard.setPrimaryClip(clip)
+                    feedback = "已复制登录链接"
+                }
+            }) { Text("复制登录链接") }
+        } else {
+            Text("等待协调器提供网页登录链接。", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = openEnrollment) { Text("填写预授权密钥") }
+        }
+        if (feedback.isNotEmpty()) Text(feedback, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable
 internal fun TailnetOverview(
-    running: Boolean, configured: Enrollment?, blocked: Boolean, openEnrollment: () -> Unit, adopt: (String) -> Unit,
+    running: Boolean, configured: Enrollment?, blocked: Boolean, openEnrollment: () -> Unit,
+    adoptRoute: (String) -> Unit, adoptDns: (String) -> Unit,
 ) {
     val status by visibleSnapshot(running, JSONObject(), interval = 2000) { JSONObject(FusionVpn.tailnetStatus()) }
     val backend = status.optString("backendState")
@@ -263,7 +316,7 @@ internal fun TailnetOverview(
     val routes = configured?.routes.orEmpty()
     val badge = when (backend) {
         "Running" -> "协调器已连接"
-        "NeedsLogin" -> "需重新认证"
+        "NeedsLogin" -> "等待登录"
         "NeedsMachineAuth" -> "等待批准"
         "Starting", "NoState" -> "正在连接"
         "Unavailable" -> "状态暂不可用"
@@ -288,12 +341,15 @@ internal fun TailnetOverview(
                 Text(configured?.controlUrl ?: "填写协调服务器与设备名",
                     color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
-            Capsule(if (backend == "NeedsLogin") "更换密钥" else "接入设置", action = openEnrollment)
+            Capsule("接入设置", action = openEnrollment)
         }
         Text(
             badge, Modifier.background(tint.copy(alpha = 0.12f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
             color = tint, style = MaterialTheme.typography.labelMedium,
         )
+        if (running && backend == "NeedsLogin") {
+            TailnetLoginActions(status.optString("authUrl"), openEnrollment)
+        }
         Hairline()
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -303,12 +359,22 @@ internal fun TailnetOverview(
             Column(Modifier.weight(1f)) { DeviceField("内网域名后缀", configured?.dnsSuffix?.ifBlank { null }) }
         }
         Hairline()
-        Text("本机已接管的局域网子网", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("可访问的对端子网", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         if (routes.isEmpty()) Text("未配置额外子网", style = MaterialTheme.typography.bodySmall)
         for (route in routes) Text(
             route, Modifier.background(Mesh.copy(alpha = 0.10f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp),
             color = Mesh, style = MaterialTheme.typography.labelMedium.merge(NumericText),
         )
+    }
+
+    val discoveredSuffix = status.optString("magicDnsSuffix")
+    if (running && backend == "Running" && configured != null && configured.dnsSuffix.isBlank() &&
+        discoveredSuffix.isNotBlank()
+    ) {
+        SettingsRow("协调器内网域名", discoveredSuffix, "启用域名解析", !blocked) { adoptDns(discoveredSuffix) }
+    }
+    if (configured != null) {
+        SettingsRow("本机服务入站", configured.inbound.summary(), "编辑", !blocked, openEnrollment)
     }
 
     Text("组网设备", style = MaterialTheme.typography.titleSmall)
@@ -350,7 +416,7 @@ internal fun TailnetOverview(
             }
             peer.strings("primaryRoutes").forEach { route ->
                 val added = route in routes
-                SettingsRow(route, "可转发子网", if (added) "已接入" else "接入此子网", !blocked && !added) { adopt(route) }
+                SettingsRow(route, "可转发子网", if (added) "已接入" else "接入此子网", !blocked && !added) { adoptRoute(route) }
             }
             Hairline()
         }

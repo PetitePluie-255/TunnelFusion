@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ type managedTailnet struct {
 	unregisterDNS func()
 	discoveryMu   sync.Mutex
 	discovery     map[netip.Addr]time.Time
+	inbound       tailnetInbound
 }
 
 func newManagedTailnet(plan *Plan) *managedTailnet {
@@ -76,6 +78,10 @@ func newManagedTailnet(plan *Plan) *managedTailnet {
 		},
 		Logf: func(string, ...any) {},
 	}
+	node.inbound.slots = make(chan struct{}, inboundLimit)
+	node.inbound.setInbound(plan.inbound)
+	node.server.RegisterFallbackTCPHandler(node.fallbackTCP)
+	node.server.RegisterFallbackUDPHandler(node.fallbackUDP)
 	transport := tailnetDNS{node}
 	node.dnsResolver = dns.NewResolverFromClient(transport)
 	node.unregisterDNS = dns.RegisterTailscaleDnsClient(tailnetProxy, transport)
@@ -201,6 +207,7 @@ func (t *managedTailnet) localClient(ctx context.Context) (*local.Client, error)
 func (t *managedTailnet) Close() error {
 	t.closeOnce.Do(func() {
 		t.cancel()
+		t.inbound.setInbound(nil)
 		t.unregisterDNS()
 		t.startOnce.Do(func() { close(t.ready) })
 		<-t.ready
@@ -397,6 +404,17 @@ func (t *managedTailnet) status() map[string]any {
 		return result
 	}
 	result["backendState"] = state.BackendState
+	if state.BackendState == ipn.NeedsLogin.String() {
+		if link := tailnetAuthURL(state.AuthURL); link != "" {
+			result["authUrl"] = link
+		}
+	}
+	if state.CurrentTailnet != nil {
+		suffix := strings.ToLower(strings.Trim(state.CurrentTailnet.MagicDNSSuffix, "."))
+		if strings.Contains(suffix, ".") && validHostname(suffix) {
+			result["magicDnsSuffix"] = suffix
+		}
+	}
 	if state.Self != nil {
 		result["self"] = tailnetPeer(state.Self)
 	}
@@ -408,6 +426,19 @@ func (t *managedTailnet) status() map[string]any {
 	}
 	result["peers"] = peers
 	return result
+}
+
+func tailnetAuthURL(raw string) string {
+	link, err := url.Parse(raw)
+	if err != nil || link.Scheme != "https" || link.Hostname() == "" || link.User != nil ||
+		strings.ContainsAny(raw, "\\ 	\r\n") {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(link.Hostname(), "."))
+	if !isIP(host) && !validHostname(host) {
+		return ""
+	}
+	return link.String()
 }
 
 func tailnetPeer(peer *ipnstate.PeerStatus) map[string]any {

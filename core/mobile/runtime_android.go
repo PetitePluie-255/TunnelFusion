@@ -150,6 +150,16 @@ func profileRejection(stage string, err error) error {
 	return errors.New(message)
 }
 
+func (plan *Plan) TryUpdateInboundOnly() bool {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if listener == nil || !plan.applyInboundUpdate(activePlan, activeConfig, activeTailnet) {
+		return false
+	}
+	activePlan = plan
+	return true
+}
+
 func (plan *Plan) CanReconfigure() bool {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -195,6 +205,7 @@ func attachTailnet(plan *Plan, cfg *config.Config, existing *managedTailnet) *ma
 		return nil
 	}
 	if existing != nil {
+		existing.inbound.setInbound(plan.inbound)
 		cfg.Proxies[tailnetProxy] = activeConfig.Proxies[tailnetProxy]
 		return existing
 	}

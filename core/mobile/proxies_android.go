@@ -27,6 +27,7 @@ type proxyGroup struct {
 	Type       string        `json:"type"`
 	Selectable bool          `json:"selectable"`
 	Now        string        `json:"now"`
+	Exit       string        `json:"exit,omitempty"`
 	Proxies    []proxyMember `json:"proxies"`
 }
 
@@ -57,6 +58,7 @@ func ProxyGroups() string {
 		}
 		_, selectable := group.(outboundgroup.SelectAble)
 		row := proxyGroup{Name: name, Type: proxy.Type().String(), Selectable: selectable, Now: group.Now()}
+		row.Exit = effectiveProxyExit(proxy, row.Now)
 		for _, member := range group.Proxies() {
 			if member.Name() == tailnetProxy {
 				continue
@@ -70,6 +72,34 @@ func ProxyGroups() string {
 		result = append(result, row)
 	}
 	return encodeOutput(result)
+}
+
+func effectiveProxyExit(node C.Proxy, member string) string {
+	seen := make(map[string]bool)
+	for {
+		group, ok := node.Adapter().(outboundgroup.ProxyGroup)
+		if !ok {
+			return node.Name()
+		}
+		if node.Type() == C.LoadBalance || seen[node.Name()] || member == tailnetProxy {
+			return ""
+		}
+		seen[node.Name()] = true
+		var selected C.Proxy
+		for _, candidate := range group.Proxies() {
+			if candidate.Name() == member {
+				selected = candidate
+				break
+			}
+		}
+		if selected == nil {
+			return ""
+		}
+		node = selected
+		if nested, ok := node.Adapter().(outboundgroup.ProxyGroup); ok {
+			member = nested.Now()
+		}
+	}
 }
 
 func SelectProxy(groupName, member string) error {

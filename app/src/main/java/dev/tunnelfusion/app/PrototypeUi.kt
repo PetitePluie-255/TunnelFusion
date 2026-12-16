@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,9 +100,15 @@ internal fun <T> Segmented(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Drawer(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun Drawer(
+    title: String,
+    close: () -> Unit,
+    expandOnOpen: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     ModalBottomSheet(
         onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = expandOnOpen),
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         sheetMaxWidth = 560.dp,

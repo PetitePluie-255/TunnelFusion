@@ -2,9 +2,10 @@
 
 > **配套高保真交互设计稿**：[docs/ui_prototype.html](./ui_prototype.html)（独立可运行 HTML 原型；`:app` 模块承载 Jetpack Compose 客户端界面，`:android` 模块继续保持无界面 VPN SDK 定位）。
 >
-> **分期落地约定（Phase 1 → Phase 2）**：
+> **分期落地约定（Phase 1 → Phase 2 → Phase 3）**：
 > - **首版（Phase 1，直接基于真实接口交付）**：独立 `:app` Compose 模块、首页双通路开关 + 双路合流路由示意图（仅表达路由模式，未接统计接口前不展示虚构网速/连接数）、系统 VPN 授权、代理 YAML 导入与切换、组网接入配置表单、SDK 托管的本地节点状态清理（`resetTailnetState`），以及 `Starting` / `Running` / `Failed` / `UpdateFailed`（开关按 `activeMode` 回显） / `Revoked`（文案统一为「系统已撤销 VPN 权限」）全状态闭环。
 > - **二期（Phase 2，零上游侵入根因方案见 [PHASE2_GUIDE.md](./PHASE2_GUIDE.md)）**：① 在 `core/mobile` 基于公开的 `tsnet.Server` + `outbound.NewBase` 实现自托管 `managedTailnet`（无需修改上游 `mihomo` 分支），解锁 Headscale 实际认证态、启动主动预热、切网 `NetMon.InjectEvent()`、本机分配的 Tailnet IP、对端设备列表及直连/DERP 路径展示；② 接入统计、策略组选点与测速、分应用 VPN 签名闭环、环形诊断日志，以及补齐订阅源增删刷新和同会话预授权密钥保留。
+> - **三期（Phase 3，`v0.3.0` 方案见 [PHASE3_GUIDE.md](./PHASE3_GUIDE.md)）**：① 可选的组网本机服务入站与免 Root 端口映射（如 `22:8022` 原子热生效，默认关闭零开销）；② 免填密钥交互式网页登录（`AuthURL` 拉起系统浏览器）与协调器 `MagicDNS` 后缀自动发现；③ 组网表单“减法重构”（机型默认主机名预填、高级网络与入站项默认折叠、“可访问的对端子网”与“关闭 VPN”语义消歧）；④ 系统严格「私人 DNS（DoT）」与组网内网域名冲突提醒。
 
 本文档定义基于 TunnelFusion 核心库的 Android 客户端完整界面架构、视觉设计系统、交互流程、字段校验规范，以及支撑界面展示所需的核心层（Go / Kotlin）数据接口映射。设计目标是在一套克制、高辨识度的移动端界面中，自然融合 **FlClash（公网代理策略、订阅、连接流）** 与 **Tailscale / Headscale（内网设备、P2P/中继路径、内网域名、子网路由）** 的核心体验。
 
@@ -87,16 +88,17 @@ flowchart TD
    - **系统撤销 VPN 权限（`TunnelState.Revoked`）**：统一使用文案 **「系统已撤销 VPN 权限」**（同时覆盖用户在系统设置中手动断开 VPN 及被其他 VPN 应用抢占两种情况），两个通路开关回落为关闭态，重新打开任意通路即可恢复。
    - **配置热更新回滚提示（`TunnelState.UpdateFailed`）**：当切换订阅或规则热更新失败、内核自动保留旧配置继续运行时，展示非阻断提示条（如*“新配置未生效（原因），已继续按原配置运行”*），且**两个通路开关必须按 `activeMode` 回显真实运行态**（而非失败的 `requestedMode`）。
    - **首次开启未完成必要配置**：例如用户点击开启“私有组网”但尚未填写 `controlUrl` 与 `hostname`，直接弹出「私有组网接入设置」半屏抽屉，而不是报错崩溃。
-   - **Tailnet 认证异常告警（Phase 2）**：待上游导出 `tsnet` 状态接口后，当处于 `NeedsLogin` 时展示琥珀色告警条并附「更换密钥」入口；首版（Phase 1）严格区分 **「VPN 已启动（组网路由已就绪）」** 与 **「协调器已连接」**，不将 `TunnelState.Running` 渲染为“已注册在线”。
+   - **Tailnet 认证引导告警（Phase 2/3）**：当处于 `NeedsLogin` 时，若协调器生成了 HTTPS `authUrl`，直接提供 **「打开浏览器完成组网登录」** 主按钮（免命令行生成密钥），并保留「改填预授权密钥」次级动作；严格区分 **「VPN 已启动」** 与 **「协调器已连接」**。
+   - **系统“私人 DNS”冲突提醒（Phase 3）**：当组网开启、配置了 `dnsSuffix` 且检测到 `FusionVpn.privateDnsActive` 为 `true` 时，顶部展示琥珀色提醒，告知加密私人 DNS 可能绕过内网域名解析。
    - **Android 17+ 局域网权限提示**：目标系统为 Android 17 及以上且未授予 `ACCESS_LOCAL_NETWORK` 时，提示授权以支持局域网 P2P 直连和内网 Headscale 访问。
 2. **双路信号合流控制台（唯一主视觉卡片，对照 `ui_prototype.html` `renderHome()`）**
-   - 左侧 **「私有组网」通路开关（青色 `#0D9488`，优先级 1）**：展示开关拨杆、本机配置的 `hostname`；状态副标题在首版显示 **「路由已就绪」**（二期接入 `tsnet` 状态后再显示实际分配的 `100.64.x.y`）。
-   - 右侧 **「公网代理」通路开关（钴蓝 `#1D5BFF`，优先级 2）**：展示开关拨杆、当前激活订阅名（二期接入策略组接口后显示主出口节点名）。
+   - 左侧 **「私有组网」通路开关（青色 `#0D9488`，优先级 1）**：展示开关拨杆、本机配置的 `hostname`；状态副标题显示实际分配的 `100.64.x.y`（未登录时显示「等待网页登录」）。
+   - 右侧 **「公网代理」通路开关（钴蓝 `#1D5BFF`，优先级 2）**：展示开关拨杆、当前策略组生效出口节点（当策略组选中 `自动选优` 等自动测速组时，括号内附带当前实际命中的落地节点名）。
    - 中部 **动态双路合流管线图（SVG / Compose Canvas）**：用来直观表达当前生效的路由拓扑（两路合流 / 仅组网且公网虚线旁路直连 / 仅代理 / 已关闭）。
-   - 底部主干控制栏：提供 **「全部断开」** 胶囊按钮（调用 `FusionVpn.stop()` 释放 Android VPN，与连接页仅重置活跃连接但不关 VPN 的操作严格区分）；首版未接入流量统计前隐藏网速读数或仅显示当前路由模式说明，二期接入 `trafficSnapshot` 后在同一位置显示实时上下行速率。
+   - 底部主干控制栏：提供 **「关闭 VPN」** 胶囊按钮（调用 `FusionVpn.stop()` 释放 Android VPN，与连接页仅重置活跃连接流但不关 VPN 的操作严格区分），左侧显示实时上下行速率。
 3. **平铺细线状态行（Flush Hairline Rows，不套圆角卡片）**
    - **当前代理订阅行**：显示激活订阅名、已用/总额度与「更换订阅」动作。
-   - **本机内网域名与子网行**：显示完整 MagicDNS 域名、已接管子网数量与「接入设置」动作。
+   - **本机内网域名与入站行**：显示完整 MagicDNS 域名、可访问的对端子网数量（及入站开放状态摘要）与「接入设置」动作。
    - **实时活跃连接行**：显示内网连接数与公网连接数摘要，点击直达「代理 → 连接明细」。
 
 ---
@@ -135,16 +137,18 @@ flowchart TD
 
 ### 3. 组网页（兼顾 Tailscale / Headscale 核心展示与配置）
 
-由于本库定位为“手机主动访问组网设备与子网”（不含服务端入站暴露与 Exit Node），组网界面去除了官方客户端中无用的 Exit Node 选择器和 Taildrop，聚焦于**连接状态、链路质量（直连 vs 中继）与子网可达性**：
+由于本库明确不做“手机充当局域网子网网关（`advertise-routes`）或 Exit Node”，组网界面去除了官方客户端中无用的 Exit Node 选择器，聚焦于**连接状态、链路质量（直连 vs 中继）、对端子网可达性，以及按需开启的本机服务入站**：
 
 #### A. 本机节点状态卡（This Device）
 - **核心展示项**：
-  - 设备主机名（如 `android-phone`）与协调器连接徽章（`● 已连接` / `◐ 正在握手` / `○ 惰性待机` / `⚠ 需重新认证`）。
-  - 协调服务器 URL（如 `https://headscale.example.org`）。
-  - **本机 Tailnet IPv4**（`100.64.x.y`）与 **Tailnet IPv6**（`fd7a:115c:a1e0::...`），单击直接复制并弹出 Toast。
-  - **MagicDNS 完整域名**（如 `android-phone.home.example.org`）。
-- **本机接管子网路由栏（Subnet Routes）**：
-  - 以标签（Chip）展示当前 `TailnetConfig.subnetRoutes` 中的所有网段（如 `192.168.80.0/24`），点击 `+ 管理网段` 可快速增删。
+  - 设备主机名（如 `pixel-9`）与协调器连接徽章（`协调器在线` / `等待网页登录` / `未连接`）。
+  - 协调服务器 URL（如 `https://headscale.example.org`）；处于 `NeedsLogin` 且存在 HTTPS `authUrl` 时内嵌「打开浏览器完成组网登录」快捷入口。
+  - **本机 Tailnet IPv4**（`100.64.x.y`）与 **Tailnet IPv6**（`fd7a:115c:a1e0::...`），单击直接复制。
+  - **内网域名后缀**：若当前未填 `dnsSuffix` 且协调器已下发 `magicDnsSuffix`，直接展示 **「协调器内网域名 `<suffix>`」+「启用域名解析」** 一键采纳提示行。
+- **可访问的对端子网栏（Peer Subnet Routes）**：
+  - 以标签（Chip）展示当前 `TailnetConfig.subnetRoutes` 中的所有对端网段（如 `192.168.80.0/24`），点击 `管理网段` 快速增删。
+- **本机服务入站摘要栏（Phase 3）**：
+  - 默认显示 `未开放（默认阻止外部连入）`；启用后显示开放端口与端口映射摘要（如 `已开放 22 映射至 8022，8080`），点击 `入站设置` 直接展开表单高级区。
 
 #### B. 组网设备列表（Peers / Machines）
 - 支持按设备名或 IP 搜索过滤，在线设备置顶。
@@ -159,18 +163,18 @@ flowchart TD
       - 若本机 `subnetRoutes` 尚未包含该网段，卡片底部直接显示 **「宣告子网: 192.168.80.0/24」+「一键接入本机路由」** 按钮；
       - 若已包含，显示绿色 **`✓ 已接入本机路由`**。这能大幅降低用户手敲 CIDR 的门槛与出错率。
 
-#### C. Tailnet 接入配置页 / 弹窗（Enrollment & Config）
-严格对齐 [plan.go](../core/mobile/plan.go#L114-L140) 的每一项参数校验，在表单输入期即给出实时反馈：
+#### C. Tailnet 接入配置页 / 弹窗（减法分层设计，Phase 3）
+为保持轻量体验，默认仅展示最核心的 3 项（首次按 `Build.MODEL` 自动预填合法设备名，留空密钥即可走浏览器登录），其余进阶能力收进默认折叠的 **「高级网络与入站设置」**（当内部存在非默认配置或校验错误时自动展开）：
 
-| 表单字段 | 对应 `TailnetConfig` 属性 | UI 控件与实时校验规则 |
-| :--- | :--- | :--- |
-| **协调器预设** | 辅助填充 `controlUrl` | 单选胶囊：`Headscale 自建`（自定义输入） / `Tailscale 官方`（自动填 `https://controlplane.tailscale.com`） |
-| **协调服务器 URL** | `controlUrl` | 必填；必须为 `https://` 开头，包含合法主机名，**禁止**携带用户名密码、`?query` 或 `#fragment` |
-| **本机设备名称** | `hostname` | 必填；自动转小写，校验正则 `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`（默认可根据手机型号预填如 `pixel-9`） |
-| **MagicDNS 域名后缀** | `dnsSuffix` | 选填；例如 `home.example.org`。校验总长 `<= 253` 且含 `.` 的多级合法 DNS 标签；提示开启后自动配置 Split-DNS 与 Fake-IP 豁免 |
-| **预授权密钥** | `authKey` | 密码输入框（带显隐切换与粘贴）。若 SDK 查询到本地存有该 `(controlUrl, hostname)` 的历史状态文件，仅提示*“本地存有历史节点状态，可留空密钥尝试重连（若服务端已吊销请重新填写）”*，不将目录非空等同于身份有效 |
-| **接管子网路由** | `subnetRoutes` | CIDR 标签列表输入；逐条校验合法 IPv4/IPv6 前缀，**明确拦截 `0.0.0.0/0`、`::/0` 及 IPv4-in-IPv6 地址**，提示需先在 Headscale 审批通过 |
-| **清除本地节点状态** | 调用 SDK `resetTailnetState` | 底部红色次级按钮（UI 二次确认）：**由 `:android` SDK 统一负责校验与删除**（SDK 判断当前组网未占用该身份后清理对应的私有状态目录；若该组网身份正在运行，拒绝清理或要求先关闭组网通路），`:app` 不自行拼接底层目录路径 |
+| 分层 | 表单字段 | 对应 `TailnetConfig` 属性 | UI 控件与实时校验规则 |
+| :---: | :--- | :--- | :--- |
+| **默认区** | **协调器预设与 URL** | `controlUrl` | 单选胶囊：`Headscale 自建`（自定义 `https://` URL，禁止携带用户名密码、`?query` 或 `#fragment`） / `Tailscale 官方`（自动固定 `https://controlplane.tailscale.com`） |
+| **默认区** | **本机设备名称** | `hostname` | 必填；首次根据 `Build.MODEL` 自动规范化预填（如 `pixel-9`），校验正则 `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$` |
+| **默认区** | **预授权密钥（选填）** | `authKey` | 密码输入框；**允许留空保存**（留空启动后可通过协调器生成的 HTTPS `AuthURL` 在系统浏览器完成交互式授权；同会话二次修改其他字段留空时自动保留内存中已有密钥） |
+| **高级折叠区** | **内网域名后缀** | `dnsSuffix` | 选填；例如 `home.example.org`（也可在连接后通过组网页自动发现一键填入） |
+| **高级折叠区** | **可访问的对端子网** | `subnetRoutes` | 选填；填写对端路由节点已批准的子网 CIDR，逐条校验合法前缀并明确拦截 `0.0.0.0/0`、`::/0` 及 IPv4-in-IPv6 地址 |
+| **高级折叠区** | **本机服务入站** | `inbound` | 三段胶囊：`关闭（默认）` / `指定端口` / `全部端口`；支持填写端口或免 Root 端口映射（如 `8080, 22:8022`），运行期修改**原子热生效，不重启 `tsnet` 也不重建 TUN** |
+| **底部操作** | **清除本地节点状态** | 调用 SDK `resetTailnetState` | 底部红色次级按钮（UI 二次确认）：由 `:android` SDK 统一负责校验与删除 |
 
 ---
 
@@ -211,3 +215,6 @@ flowchart TD
 | **代理节点一键测速** | Phase 2 | `Mobile.urlTest(groupOrProxy, url, timeoutMs): String` | `proxy.URLTest(ctx, url, expectedStatus)` |
 | **实时内核日志流** | Phase 2 | `Mobile.setLogger(callback)` | `github.com/metacubex/mihomo/log.Subscribe()` 订阅日志事件 |
 | **组网认证态与对端设备列表** | Phase 2 | `Mobile.tailnetStatus(): String` | 无需改动上游分支：在 `core/mobile` 自建 `managedTailnet`（包装公开的 `tsnet.Server` + `outbound.NewBase`）直接持有 `LocalClient().Status(ctx)`，详见 [PHASE2_GUIDE.md](./PHASE2_GUIDE.md) |
+| **本机服务入站与免 Root 端口映射** | **Phase 3** | `TailnetConfig.inbound: TailnetInbound`（`Disabled` / `AllowList` / `AllowAll`） | 基于 `tsnet.Server.RegisterFallback{TCP,UDP}Handler` 纯回环转发至 `127.0.0.1` / `[::1]`（不走 `protectSocket`），不计入 `tailnetIdentity` 以支持原子热替换，详见 [PHASE3_GUIDE.md](./PHASE3_GUIDE.md) |
+| **网页登录 `AuthURL` 与域名自动发现** | **Phase 3** | `Mobile.tailnetStatus()` 扩展 `authUrl`（仅限 `https://`）与 `magicDnsSuffix` | `NeedsLogin` 时拉起系统浏览器完成网页授权；连接后一键采纳协调器 MagicDNS 后缀 |
+| **系统私人 DNS 冲突检测** | **Phase 3** | `FusionVpn.privateDnsActive: StateFlow<Boolean>` | `PhysicalNetworkObserver` 读取 `LinkProperties.isPrivateDnsActive`（API 28+），提示加密私人 DNS 对内网域名的绕过影响 |

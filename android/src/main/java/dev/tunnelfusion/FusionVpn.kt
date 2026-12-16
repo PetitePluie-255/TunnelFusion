@@ -15,13 +15,36 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class InboundPortRule(val tailnetPort: Int, val localPort: Int = tailnetPort)
+
+sealed interface TailnetInbound {
+    data object Disabled : TailnetInbound
+    data class AllowList(val rules: List<InboundPortRule>) : TailnetInbound
+    data class AllowAll(val overrides: List<InboundPortRule> = emptyList()) : TailnetInbound
+}
+
 class TailnetConfig(
     val controlUrl: String,
     val hostname: String,
     val authKey: String? = null,
     val dnsSuffix: String = "",
     subnetRoutes: List<String> = emptyList(),
+    inbound: TailnetInbound = TailnetInbound.Disabled,
 ) {
+    @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+    constructor(
+        controlUrl: String,
+        hostname: String,
+        authKey: String? = null,
+        dnsSuffix: String = "",
+        subnetRoutes: List<String> = emptyList(),
+    ) : this(controlUrl, hostname, authKey, dnsSuffix, subnetRoutes, TailnetInbound.Disabled)
+
+    val inbound: TailnetInbound = when (inbound) {
+        TailnetInbound.Disabled -> inbound
+        is TailnetInbound.AllowList -> inbound.copy(rules = inbound.rules.toList())
+        is TailnetInbound.AllowAll -> inbound.copy(overrides = inbound.overrides.toList())
+    }
     val subnetRoutes: List<String> = subnetRoutes.toList()
 
     internal fun json() = JSONObject()
@@ -30,6 +53,18 @@ class TailnetConfig(
         .put("authKey", authKey.orEmpty())
         .put("domain", dnsSuffix)
         .put("subnetRoutes", JSONArray(subnetRoutes))
+        .put("inbound", inbound.json())
+}
+
+private fun TailnetInbound.json(): JSONObject {
+    val (mode, rules) = when (this) {
+        TailnetInbound.Disabled -> "disabled" to emptyList()
+        is TailnetInbound.AllowList -> "allow_list" to rules
+        is TailnetInbound.AllowAll -> "allow_all" to overrides
+    }
+    return JSONObject().put("mode", mode).put("rules", JSONArray(rules.map {
+        JSONObject().put("tailnetPort", it.tailnetPort).put("localPort", it.localPort)
+    }))
 }
 
 enum class ProxyRoutingMode { FOLLOW_PROFILE, RULE, GLOBAL, DIRECT }
@@ -91,6 +126,12 @@ sealed interface TunnelState {
 object FusionVpn {
     private val mutableState = MutableStateFlow<TunnelState>(TunnelState.Stopped)
     val state = mutableState.asStateFlow()
+    private val mutablePrivateDnsActive = MutableStateFlow(false)
+    val privateDnsActive = mutablePrivateDnsActive.asStateFlow()
+
+    internal fun updatePrivateDns(active: Boolean) {
+        mutablePrivateDnsActive.value = active
+    }
 
     @Volatile
     internal var desired: Request? = null

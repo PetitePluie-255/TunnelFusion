@@ -54,11 +54,18 @@ class FusionVpnService : VpnService() {
             if (FusionVpn.desired !== request) return
             val builder = Builder().setSession("TunnelFusion").setMtu(plan.mtu().toInt())
             val builderKey = builder.configureApps(request.config.appRouting, plan.mtu().toInt())
-            if (owner === this && builderKey == activeBuilderKey && plan.canReconfigure()) {
-                plan.reconfigure()
-                activeRequest = request
-                reportRunning(request)
-                return
+            if (owner === this && builderKey == activeBuilderKey) {
+                val updated = plan.tryUpdateInboundOnly() || if (plan.canReconfigure()) {
+                    plan.reconfigure()
+                    true
+                } else {
+                    false
+                }
+                if (updated) {
+                    activeRequest = request
+                    reportRunning(request)
+                    return
+                }
             }
             val network = networks.snapshot()
             owner?.closeTunnel()
@@ -144,6 +151,7 @@ class FusionVpnService : VpnService() {
         setUnderlyingNetworks(network.network?.let { arrayOf(it) })
         Mobile.updateNetwork(network.interfaceName, network.gateway, network.dnsCsv)
         appliedNetwork = network
+        FusionVpn.updatePrivateDns(network.privateDnsActive)
     }
 
     internal fun stopWhenIdle() {
@@ -188,6 +196,7 @@ class FusionVpnService : VpnService() {
             activeBuilderKey = null
             activeRequest = null
             appliedNetwork = null
+            FusionVpn.updatePrivateDns(false)
         }
     }
 

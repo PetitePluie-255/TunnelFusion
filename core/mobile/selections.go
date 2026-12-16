@@ -31,3 +31,13 @@ func restoreSelections(cfg *config.Config, selections map[string]string) {
 		}
 	}
 }
+
+func (plan *Plan) applyInboundUpdate(previous *Plan, cfg *config.Config, node *managedTailnet) bool {
+	if previous == nil || cfg == nil || node == nil ||
+		plan.tailnet == nil || plan.coreSignature != previous.coreSignature {
+		return false
+	}
+	node.inbound.setInbound(plan.inbound)
+	restoreSelections(cfg, plan.selectedProxies)
+	return true
+}

@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tunnelfusion.FusionVpn
 import dev.tunnelfusion.TunnelMode
 import dev.tunnelfusion.TunnelState
 
@@ -138,13 +139,21 @@ private fun HostScreen(model: HostModel) {
     val tailnet by visibleSnapshot(page == Page.Home && mode.hasTailnet(), org.json.JSONObject(), interval = 2000) {
         org.json.JSONObject(dev.tunnelfusion.FusionVpn.tailnetStatus())
     }
-    val globalExit by visibleSnapshot(
-        page == Page.Home && mode.hasProxy() && settings.routingMode == dev.tunnelfusion.ProxyRoutingMode.GLOBAL,
+    val privateDnsActive by FusionVpn.privateDnsActive.collectAsStateWithLifecycle()
+    val proxyExit by visibleSnapshot(
+        page == Page.Home && mode.hasProxy(),
         "", interval = 2000, revision = revision,
     ) {
-        val groups = org.json.JSONArray(dev.tunnelfusion.FusionVpn.proxyGroups())
-        (0 until groups.length()).asSequence().mapNotNull { groups.optJSONObject(it) }
-            .firstOrNull { it.optString("name") == "GLOBAL" }?.optString("now").orEmpty()
+        val groups = org.json.JSONArray(FusionVpn.proxyGroups()).rows()
+        val primary = groups.firstOrNull { it.optString("name") == "GLOBAL" } ?: groups.firstOrNull()
+        when {
+            primary == null -> ""
+            !primary.optBoolean("selectable") && primary.optString("name") != "GLOBAL" -> {
+                val resolved = primary.optString("exit").ifBlank { primary.optString("now") }
+                if (resolved.isBlank()) primary.optString("name") else "${primary.optString("name")}（$resolved）"
+            }
+            else -> proxyExitLabel(primary).orEmpty()
+        }
     }
     val authorization = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.onAuthorizationResult()
@@ -262,7 +271,8 @@ private fun HostScreen(model: HostModel) {
                                 model.selectPage(Page.Proxy)
                             },
                             openEnrollment = openEnrollment,
-                            globalExit = globalExit,
+                            proxyExit = proxyExit,
+                            privateDnsActive = privateDnsActive,
                             traffic = traffic,
                             tailnet = tailnet,
                             connections = {
@@ -274,9 +284,11 @@ private fun HostScreen(model: HostModel) {
                             proxyTab, { proxyTab = it }, settings, mode != null, mode.hasProxy(),
                             blocked, notice, revision, model, authorization::launch,
                         )
-                        Page.Tailnet -> TailnetOverview(mode.hasTailnet(), settings.enrollment, blocked, openEnrollment) {
-                            model.adoptRoute(it, authorization::launch)
-                        }
+                        Page.Tailnet -> TailnetOverview(
+                            mode.hasTailnet(), settings.enrollment, blocked, openEnrollment,
+                            adoptRoute = { model.adoptRoute(it, authorization::launch) },
+                            adoptDns = { model.adoptDnsSuffix(it, authorization::launch) },
+                        )
                         Page.Settings -> {
                             SettingsPage(settings.theme, blocked, model::selectTheme)
                             VpnSettings(settings, blocked) { routing, mtu ->
@@ -288,7 +300,7 @@ private fun HostScreen(model: HostModel) {
             }
         }
         if (showEnrollment) {
-            Drawer("私有组网接入设置", { showEnrollment = false }) {
+            Drawer("私有组网接入设置", { showEnrollment = false }, expandOnOpen = true) {
                 if (notice != null) Text(notice.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 EnrollmentPage(settings.enrollment, blocked, errors, model) { config, key ->
                     model.saveEnrollment(config, key, authorization::launch)
@@ -374,7 +386,8 @@ private fun Dashboard(
     stop: () -> Unit,
     openProfiles: () -> Unit,
     openEnrollment: () -> Unit,
-    globalExit: String,
+    proxyExit: String,
+    privateDnsActive: Boolean,
     traffic: org.json.JSONObject,
     tailnet: org.json.JSONObject,
     connections: () -> Unit,
@@ -383,17 +396,22 @@ private fun Dashboard(
     val requested = (state as? TunnelState.Starting)?.mode
     val shown = requested ?: active
     val self = tailnet.optJSONObject("self")
-    val needsLogin = active.hasTailnet() && tailnet.optString("backendState") == "NeedsLogin"
+    val backend = tailnet.optString("backendState")
+    val needsLogin = active.hasTailnet() && backend == "NeedsLogin"
     val scheme = MaterialTheme.colorScheme
     val selected = settings.selected
     val enrollment = settings.enrollment
+    if (active.hasTailnet() && !enrollment?.dnsSuffix.isNullOrBlank() && privateDnsActive) {
+        Notice(
+            "系统“私人 DNS”已开启",
+            "加密私人 DNS 可能绕过内网域名解析。如果无法访问内网域名，请将私人 DNS 设为自动或关闭。",
+            Amber,
+        )
+    }
     if (needsLogin) {
-        Row(
-            Modifier.fillMaxWidth().background(Amber.copy(alpha = 0.10f), RoundedCornerShape(16.dp)).padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("私有组网需要重新认证。", Modifier.weight(1f), color = Amber, style = MaterialTheme.typography.bodySmall)
-            Capsule("更换密钥", action = openEnrollment)
+        Column(Modifier.fillMaxWidth().background(Amber.copy(alpha = 0.10f), RoundedCornerShape(16.dp)).padding(12.dp)) {
+            Text("组网等待登录", color = Amber, style = MaterialTheme.typography.titleSmall)
+            TailnetLoginActions(tailnet.optString("authUrl"), openEnrollment)
         }
     }
     Surface(
@@ -406,9 +424,11 @@ private fun Dashboard(
                 Channel(
                     "私有组网", enrollment?.hostname ?: "待接入",
                     when {
-                        needsLogin -> "需重新认证"
-                        active.hasTailnet() && tailnet.optString("backendState") == "Running" ->
+                        needsLogin -> "等待登录"
+                        active.hasTailnet() && backend == "Running" ->
                             self?.optString("ipv4")?.ifBlank { null } ?: "协调器已连接"
+                        active.hasTailnet() && backend == "NeedsMachineAuth" -> "等待协调器批准"
+                        active.hasTailnet() && backend == "Failed" -> "组网节点启动失败"
                         active.hasTailnet() -> "组网路由已就绪"
                         requested.hasTailnet() -> "正在准备路由"
                         else -> "已停用"
@@ -416,7 +436,7 @@ private fun Dashboard(
                     if (needsLogin) Amber else scheme.onSurfaceVariant,
                 )
                 Channel(
-                    "公网代理", globalExit.takeIf { active.hasProxy() && it.isNotBlank() } ?: selected?.name ?: "待导入",
+                    "公网代理", proxyExit.takeIf { active.hasProxy() && it.isNotBlank() } ?: selected?.name ?: "待导入",
                     when {
                         active.hasProxy() -> when (settings.routingMode) {
                             dev.tunnelfusion.ProxyRoutingMode.GLOBAL -> "全局代理"
@@ -436,7 +456,7 @@ private fun Dashboard(
                     Rate("下行", if (active != null) traffic.optLong("downBps") else 0, Modifier.weight(1f))
                     Rate("上行", if (active != null) traffic.optLong("upBps") else 0, Modifier.weight(1f))
                 }
-                if (active != null || requested != null) Capsule("全部断开", action = stop)
+                if (active != null || requested != null) Capsule("关闭 VPN", action = stop)
             }
             if (active == null && requested == null && !blocked) {
                 Text("点击任一通路启动", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -460,7 +480,10 @@ private fun Dashboard(
             quota?.let { "${formatBytes(it.upload + it.download)} / ${formatBytes(it.total)}" }, openProfiles)
         val domain = self?.optString("dnsName")?.trimEnd('.')?.ifBlank { null }
         SummaryRow("本机内网域名与子网", domain ?: if (enrollment == null) "尚未配置组网" else "尚未取得内网域名",
-            "接入设置", Mesh, enrollment?.routes?.let { "${it.size} 个接管子网" }, openEnrollment)
+            "接入设置", Mesh, enrollment?.routes?.let { "${it.size} 个对端子网" }, openEnrollment)
+        if (enrollment != null) {
+            SummaryRow("本机服务入站", enrollment.inbound.summary(), "接入设置", Mesh, null, openEnrollment)
+        }
         val count = if (active == null) 0 else traffic.optInt("connectionCount")
         SummaryRow("实时活跃连接", if (count == 0) "当前无活跃连接" else "$count 条连接",
             "查看连接", scheme.onSurfaceVariant, null, connections)

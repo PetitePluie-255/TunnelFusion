@@ -42,6 +42,7 @@ type tailnetSettings struct {
 	AuthKey      string
 	Domain       string
 	SubnetRoutes []string
+	Inbound      inboundSettings
 }
 
 type settings struct {
@@ -60,6 +61,8 @@ type Plan struct {
 	domains         []string
 	stateDir        string
 	tailnetIdentity [32]byte
+	coreSignature   [32]byte
+	inbound         *inboundPolicy
 	tailnet         *tailnetSettings
 	tailnetRoutes   []netip.Prefix
 	profileID       string
@@ -116,6 +119,14 @@ func BuildPlan(input string) (*Plan, error) {
 			return nil, err
 		}
 	}
+	signature, _ := json.Marshal(struct {
+		ProxyYAML       *string
+		ProfileID       string
+		RoutingMode     string
+		MTU             int
+		TailnetIdentity [32]byte
+	}{options.ProxyYAML, options.ProfileID, options.RoutingMode, options.MTU, plan.tailnetIdentity})
+	plan.coreSignature = sha256.Sum256(signature)
 	if options.ProxyYAML != nil {
 		if !publicIPv6 {
 			plan.limitPublicIPv6(options.Tailnet != nil)
@@ -176,7 +187,7 @@ func ValidateProxyProfile(profile string) error {
 
 func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	fields, control, domain, routes := validateTailnet(options)
-	for _, field := range []string{"controlUrl", "hostname", "dnsSuffix", "authKey", "subnetRoutes"} {
+	for _, field := range []string{"controlUrl", "hostname", "dnsSuffix", "authKey", "subnetRoutes", "inbound"} {
 		if issue := fields[field]; issue != "" {
 			return errors.New(issue)
 		}
@@ -184,7 +195,11 @@ func (plan *Plan) addTailnet(options *tailnetSettings) error {
 	raw := plan.raw
 	raw.IPv6 = true
 	raw.DNS.IPv6 = true
-	identity, _ := json.Marshal(options)
+	identity, _ := json.Marshal(struct {
+		ControlURL, Hostname, AuthKey, Domain string
+		SubnetRoutes                          []string
+	}{options.ControlURL, options.Hostname, options.AuthKey, options.Domain, options.SubnetRoutes})
+	plan.inbound, _ = parseInbound(options.Inbound)
 	plan.tailnetIdentity = sha256.Sum256(identity)
 	plan.stateDir = tailnetStateDir(control.String(), options.Hostname)
 	plan.tailnet = options
@@ -241,6 +256,9 @@ func isIP(host string) bool {
 
 func validateTailnet(options *tailnetSettings) (map[string]string, *url.URL, string, []netip.Prefix) {
 	fields, control := validateIdentity(options.ControlURL, options.Hostname)
+	if _, err := parseInbound(options.Inbound); err != nil {
+		fields["inbound"] = err.Error()
+	}
 	domain := strings.ToLower(strings.TrimSuffix(options.Domain, "."))
 	if options.Domain != "" && (!strings.Contains(domain, ".") || !validHostname(domain)) {
 		fields["dnsSuffix"] = "invalid MagicDNS suffix"

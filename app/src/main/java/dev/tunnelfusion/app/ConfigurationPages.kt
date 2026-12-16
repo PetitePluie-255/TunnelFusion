@@ -1,5 +1,6 @@
 package dev.tunnelfusion.app
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -37,6 +38,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.tunnelfusion.InboundPortRule
+import dev.tunnelfusion.TailnetInbound
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -159,29 +163,41 @@ internal fun EnrollmentPage(
     saved: Enrollment?, blocked: Boolean, errors: Map<String, String>, model: HostModel,
     save: (Enrollment, String) -> Unit,
 ) {
-    val initial = saved ?: Enrollment()
+    val initial = saved ?: Enrollment(hostname = defaultTailnetHostname(Build.MODEL))
     var server by rememberSaveable(saved) { mutableStateOf(initial.controlUrl) }
     var hostname by rememberSaveable(saved) { mutableStateOf(initial.hostname) }
     var suffix by rememberSaveable(saved) { mutableStateOf(initial.dnsSuffix) }
     var subnets by rememberSaveable(saved) { mutableStateOf(initial.routes.joinToString("\n")) }
+    var inboundMode by rememberSaveable(saved) { mutableStateOf(initial.inbound.formMode()) }
+    var inboundRules by rememberSaveable(saved) { mutableStateOf(initial.inbound.formRules()) }
+    var expanded by rememberSaveable(saved) {
+        mutableStateOf(initial.dnsSuffix.isNotBlank() || initial.routes.isNotEmpty() || initial.inbound != TailnetInbound.Disabled)
+    }
     var secret by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var touched by remember { mutableStateOf(emptySet<String>()) }
     var liveErrors by remember { mutableStateOf(emptyMap<String, String>()) }
     var confirmed by remember { mutableStateOf<Enrollment?>(null) }
+    val parsedInbound = remember(inboundMode, inboundRules) { parseInboundForm(inboundMode, inboundRules) }
     val draft = Enrollment(
         server.trim(),
         hostname.trim().lowercase(),
         suffix.trim(),
         subnets.split(Regex("[,，\\s]+")).map(String::trim).filter(String::isNotEmpty),
+        parsedInbound ?: TailnetInbound.Disabled,
     )
     LaunchedEffect(draft, secret, touched) {
         if (touched.isEmpty()) return@LaunchedEffect
         delay(250)
         liveErrors = model.validateEnrollment(draft, secret.trim()).filterKeys(touched::contains)
     }
-    val shownErrors = errors.filterKeys { it !in touched } + liveErrors
+    val shownErrors = errors.filterKeys { it !in touched } + liveErrors +
+        if (parsedInbound == null) mapOf("inbound" to "用数字端口或 22:8022 格式填写规则。") else emptyMap()
+    val advancedHasErrors = shownErrors.keys.any { it == "dnsSuffix" || it == "subnetRoutes" || it == "inbound" }
+    LaunchedEffect(advancedHasErrors) {
+        if (advancedHasErrors) expanded = true
+    }
     LaunchedEffect(draft.controlUrl, draft.hostname) {
         history = false
         if (draft.controlUrl.isBlank() || draft.hostname.isBlank()) return@LaunchedEffect
@@ -230,13 +246,6 @@ internal fun EnrollmentPage(
         }, "本机设备名称", fieldHint(shownErrors, "hostname"),
         placeholder = "android-phone", enabled = !blocked,
     )
-    Field(
-        suffix, {
-            suffix = it
-            touched = touched + "dnsSuffix"
-        }, "MagicDNS 后缀（选填）", fieldHint(shownErrors, "dnsSuffix"),
-        placeholder = "home.example.org", enabled = !blocked,
-    )
     OutlinedTextField(
         value = secret,
         onValueChange = {
@@ -253,28 +262,65 @@ internal fun EnrollmentPage(
             Text(fieldHint(shownErrors, "authKey") ?: if (history) {
                 "本地存有历史节点状态，可留空密钥尝试重连。"
             } else {
-                "首次接入可填写预授权密钥。密钥仅在本次应用进程内保留。"
+                "留空可在启动组网后通过浏览器登录。密钥仅存于本次应用进程。"
             })
         },
     )
-    OutlinedTextField(
-        value = subnets,
-        onValueChange = {
-            subnets = it
-            touched = touched + "subnetRoutes"
-        },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("接管子网（选填）") }, placeholder = { Text("192.168.80.0/24") },
-        minLines = 2, maxLines = 5, enabled = !blocked, isError = shownErrors.containsKey("subnetRoutes"),
-        supportingText = { Text(fieldHint(shownErrors, "subnetRoutes") ?: "每行一个 CIDR，需先在协调服务器批准。") },
-    )
+    SettingsRow(
+        "高级网络与入站设置", "MagicDNS、对端子网、本机服务入站",
+        if (expanded) "收起" else "展开",
+    ) { expanded = !expanded }
+    if (expanded) {
+        Field(
+            suffix, {
+                suffix = it
+                touched = touched + "dnsSuffix"
+            }, "MagicDNS 后缀（选填）", fieldHint(shownErrors, "dnsSuffix"),
+            placeholder = "home.example.org", enabled = !blocked,
+        )
+        OutlinedTextField(
+            value = subnets,
+            onValueChange = {
+                subnets = it
+                touched = touched + "subnetRoutes"
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("可访问的对端子网（选填）") }, placeholder = { Text("192.168.80.0/24") },
+            minLines = 2, maxLines = 5, enabled = !blocked, isError = shownErrors.containsKey("subnetRoutes"),
+            supportingText = { Text(fieldHint(shownErrors, "subnetRoutes") ?: "填写对端路由节点已获批准的 CIDR，供本机主动访问。") },
+        )
+        Text("本机服务入站", style = MaterialTheme.typography.titleSmall)
+        Segmented(InboundMode.entries.map { it to it.label }, inboundMode, !blocked) {
+            inboundMode = it
+            touched = touched + "inbound"
+        }
+        if (inboundMode != InboundMode.Disabled) {
+            OutlinedTextField(
+                inboundRules, {
+                    inboundRules = it
+                    touched = touched + "inbound"
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("端口或映射规则") }, placeholder = { Text("8080, 22:8022, 8384") },
+                isError = shownErrors.containsKey("inbound"), enabled = !blocked,
+                supportingText = {
+                    Text(fieldHint(shownErrors, "inbound")
+                        ?: "22:8022 表示组网访问 22 端口时转发到本机 8022。")
+                },
+            )
+        }
+        if (inboundMode == InboundMode.All) {
+            Text("组网内获准访问本机的设备可连接全部本机端口。", color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
     Button(
         onClick = {
             touched = emptySet()
             liveErrors = emptyMap()
-            save(draft, secret.trim())
+            if (parsedInbound != null) save(draft, secret.trim())
         },
-        enabled = !blocked,
+        enabled = !blocked && parsedInbound != null,
         modifier = Modifier.fillMaxWidth(),
     ) { Text("保存组网配置") }
     if (history) {
@@ -301,6 +347,45 @@ internal fun EnrollmentPage(
     }
 }
 
+private enum class InboundMode(val label: String) {
+    Disabled("关闭"), Listed("指定端口"), All("全部端口"),
+}
+
+private fun TailnetInbound.formMode() = when (this) {
+    TailnetInbound.Disabled -> InboundMode.Disabled
+    is TailnetInbound.AllowList -> InboundMode.Listed
+    is TailnetInbound.AllowAll -> InboundMode.All
+}
+
+private fun TailnetInbound.formRules() = when (this) {
+    TailnetInbound.Disabled -> emptyList()
+    is TailnetInbound.AllowList -> rules
+    is TailnetInbound.AllowAll -> overrides
+}.joinToString(", ") {
+    if (it.tailnetPort == it.localPort) it.tailnetPort.toString() else "${it.tailnetPort}:${it.localPort}"
+}
+
+internal fun TailnetInbound.summary() = when (this) {
+    TailnetInbound.Disabled -> "已关闭"
+    is TailnetInbound.AllowList -> "开放 ${formRules()}"
+    is TailnetInbound.AllowAll -> if (overrides.isEmpty()) "开放全部端口" else "开放全部端口 · ${formRules()}"
+}
+
+private fun defaultTailnetHostname(model: String): String =
+    model.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-').take(63).trimEnd('-').ifBlank { "android-phone" }
+
+private fun parseInboundForm(mode: InboundMode, text: String): TailnetInbound? {
+    if (mode == InboundMode.Disabled) return TailnetInbound.Disabled
+    val rules = text.replace('：', ':').split(Regex("[,，\\s]+")).filter(String::isNotEmpty).map { token ->
+        if (!token.matches(Regex("[0-9]+(:[0-9]+)?"))) return null
+        val remote = token.substringBefore(':').toIntOrNull() ?: return null
+        val local = token.substringAfter(':').toIntOrNull() ?: return null
+        InboundPortRule(remote, local)
+    }
+    return if (mode == InboundMode.Listed) TailnetInbound.AllowList(rules) else TailnetInbound.AllowAll(rules)
+}
+
 private fun fieldHint(errors: Map<String, String>, key: String): String? {
     if (key !in errors) return null
     return when (key) {
@@ -309,6 +394,12 @@ private fun fieldHint(errors: Map<String, String>, key: String): String? {
         "dnsSuffix" -> "输入合法的多级 DNS 后缀，例如 home.example.org。"
         "authKey" -> "密钥不能包含空格或换行。"
         "subnetRoutes" -> "输入有效的 IPv4 或 IPv6 CIDR。默认路由和 IPv4 映射地址不可用。"
+        "inbound" -> when (errors[key]) {
+            "specify at least one inbound port" -> "请至少填写一个要开放的端口，或关闭入站。"
+            "inbound ports must be between 1 and 65535" -> "端口范围为 1–65535。"
+            "duplicate inbound port" -> "每个组网端口只能声明一次。"
+            else -> errors[key]
+        }
         else -> errors[key]
     }
 }

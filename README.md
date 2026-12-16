@@ -1,6 +1,6 @@
 # TunnelFusion
 
-供宿主应用集成的 Android VPN 库，最低支持 Android 7.0（API 24）。复用 FlClash 锁定的 mihomo 分支及其 Tailscale 用户态出站。应用通过 Android 的一个 `VpnService` 管理代理和 Tailnet，库内没有 Activity 或界面。
+供宿主应用集成的 Android VPN 库，最低支持 Android 7.0（API 24）。复用 FlClash 锁定的 mihomo 分支及其 Tailscale 用户态组网能力。应用通过 Android 的一个 `VpnService` 管理代理和 Tailnet，库内没有 Activity 或界面。
 
 | 模式 | 启动参数 | 路由 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 
 ## Compose 宿主应用
 
-`:app` 是 Phase 2 的可安装应用。`:android` 仍可由其他宿主单独集成。
+`:app` 是可安装的 Jetpack Compose 应用。`:android` 仍可由其他宿主单独集成。
 
 ```sh
 ./gradlew :app:assembleDebug
@@ -33,6 +33,8 @@ APK 位于 `app/build/outputs/apk/debug/` 与 `app/build/outputs/apk/release/`�
 代理页支持切换转发模式、选择与测试策略组、刷新远程订阅和查看活跃连接。「关闭全部连接」只关闭连接。组网页从内嵌节点读取真实协调器状态、分配地址和可见对端。设置页支持按应用分流和调整 MTU，诊断页查看近期内核日志。
 
 组网页可以检查并清除已保存的本地节点状态。清除前需确认，运行中正在使用的身份由 SDK 保留。代理配置与组网表单存于应用私有目录，预授权密钥仅存于进程内存。
+
+首次接入可留空密钥，打开组网后按提示到浏览器登录。组网连接后，可在组网页一键启用协调器下发的 MagicDNS 后缀。高级设置可配置对端子网与本机服务入站。代理策略组显示当前选择和可确定的实际出口。
 
 ## 宿主接入
 
@@ -47,6 +49,7 @@ val tailnet = TailnetConfig(
     authKey = enrollmentKey,
     dnsSuffix = "home.example.org",
     subnetRoutes = listOf("192.168.80.0/24"),
+    inbound = TailnetInbound.AllowList(listOf(InboundPortRule(22, 8022))),
 )
 
 if (proxyEnabled || tailnetEnabled) {
@@ -60,20 +63,25 @@ if (proxyEnabled || tailnetEnabled) {
 }
 ```
 
-两个开关都关时调用 `FusionVpn.stop()`。切换模式或更新订阅时传入新的配置。路由、搜索域、MTU 与应用分流设置相同且代理配置支持热更新时，库会复用 Android VPN 接口（即使变更组网身份参数也可热替换内嵌组网实例）。配置含代理节点订阅提供者或其他有状态组网节点时，更新会重建接口，已有连接可能中断。
+两个开关都关时调用 `FusionVpn.stop()`。切换模式或更新订阅时传入新的配置。路由、搜索域、MTU 与应用分流设置相同且代理配置支持热更新时，库会复用 Android VPN 接口（即使变更组网身份参数也可热替换内嵌组网实例）。更新含节点提供者或其他有状态组网节点的代理配置时，可能重建接口。单独变更入站规则会复用当前 Android VPN 和组网节点，即使订阅包含节点提供者。规则收紧或映射改变时，受影响的入站会话立即关闭。
 
 宿主可以收集 `FusionVpn.state`。其中 `Running` 表示 Android VPN 已准备好，内嵌组网节点的认证状态通过 `tailnetStatus()` 单独查询。`UpdateFailed` 表示热更新失败，旧配置仍运行。`Revoked` 表示 Android 撤销了 VPN 权限。
 
-首次加入 Headscale 时传入预授权密钥。密钥通过内存传递，节点状态保存在宿主应用的私有目录，之后可使用同一协调服务器 URL 和设备名省略密钥。子网需先在 Headscale 批准，再将对应网段列入 `subnetRoutes`。可用 `dnsSuffix` 指定 Headscale 的 MagicDNS 域名。Headscale 协调服务器域名固定由当前底层网络的 DNS 解析。底层网络切换时，库同步 DNS、网卡和网关。应用自带 DoH 或 Android 严格私人 DNS 的行为需要在目标设备上单独验证。
+首次接入可传入预授权密钥，也可留空并使用 `tailnetStatus()` 在 `NeedsLogin` 时返回的 HTTPS `authUrl`，由宿主打开浏览器。密钥通过内存传递，节点状态保存在宿主应用的私有目录。子网需先在协调器批准，再将对应网段列入 `subnetRoutes`。可用 `dnsSuffix` 指定 MagicDNS 后缀，协调器下发的后缀可从 `tailnetStatus()` 的 `magicDnsSuffix` 获取。协调服务器域名始终使用当前底层网络的 DNS 解析。底层网络切换时，库同步 DNS、网卡和网关。
+
+入站默认关闭。启用后，仅将发往本机 Tailnet 地址的 TCP 和 UDP 流量转发到本机回环服务。示例中的 `22:8022` 让对端从组网地址的 22 端口连接本机监听在 8022 端口的服务。组网访问权限仍由协调器策略控制，入站最多同时处理 128 个会话。
 
 代理配置显式设为 `ipv6: false` 时，公网 IPv6 仍由 VPN 接管并拒绝，避免流量绕过代理。融合模式下，Tailnet 的 IPv6 网段和 MagicDNS AAAA 查询仍可用。
 
-当前接入范围是手机主动访问组网设备和服务，子网路由由宿主显式指定。手机端服务入站、Exit Node、协调器管理和 Always-on VPN 不在这个库版本的功能范围内。
+## 已知限制与选型边界
+
+- Android 严格私人 DNS 和应用内置 DoH 可能绕过 MagicDNS。SDK 的 `FusionVpn.privateDnsActive` 反映当前底层网络的私人 DNS 状态，组网启用内网域名时应用会在首页提示。
+- 手机可访问获批准的对端子网，但不作为子网网关宣告本地网段，也不提供 Exit Node、协调器管理或 Android Always-on VPN。
 
 ## 验证
 
 ```sh
-(cd core && go test -tags=with_gvisor ./...)
+(cd core && go test -race -tags=with_gvisor ./...)
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 sh -c 'cd core && go vet -tags=with_gvisor ./mobile'
 ./gradlew :android:assembleDebug -PtunnelTargets=android/arm64
 ```

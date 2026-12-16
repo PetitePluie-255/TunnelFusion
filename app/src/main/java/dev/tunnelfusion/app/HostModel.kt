@@ -273,6 +273,13 @@ internal class HostModel(application: Application) : AndroidViewModel(applicatio
         saveEnrollment(enrollment.copy(routes = (enrollment.routes + route).distinct()), "", authorize)
     }
 
+    fun adoptDnsSuffix(suffix: String, authorize: (Intent) -> Unit) {
+        val enrollment = settings.value.enrollment ?: return
+        if (state.value.activeMode().hasTailnet() && enrollment.dnsSuffix.isBlank()) {
+            saveEnrollment(enrollment.copy(dnsSuffix = suffix), "", authorize)
+        }
+    }
+
     fun closeFlow(id: String?) {
         work {
             if (id == null) FusionVpn.closeAllConnections() else FusionVpn.closeConnection(id)

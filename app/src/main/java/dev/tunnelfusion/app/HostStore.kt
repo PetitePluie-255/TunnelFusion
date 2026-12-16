@@ -3,6 +3,8 @@ package dev.tunnelfusion.app
 import android.content.Context
 import android.util.AtomicFile
 import dev.tunnelfusion.AppRouting
+import dev.tunnelfusion.InboundPortRule
+import dev.tunnelfusion.TailnetInbound
 import dev.tunnelfusion.ProxyRoutingMode
 import dev.tunnelfusion.TailnetConfig
 import java.io.File
@@ -34,8 +36,9 @@ internal data class Enrollment(
     val hostname: String = "",
     val dnsSuffix: String = "",
     val routes: List<String> = emptyList(),
+    val inbound: TailnetInbound = TailnetInbound.Disabled,
 ) {
-    fun config(key: String?) = TailnetConfig(controlUrl, hostname, key, dnsSuffix, routes)
+    fun config(key: String?) = TailnetConfig(controlUrl, hostname, key, dnsSuffix, routes, inbound)
 }
 
 internal data class HostSettings(
@@ -82,6 +85,7 @@ internal class HostStore(context: Context) {
                     tailnet.getString("hostname"),
                     tailnet.optString("suffix"),
                     List(routes.length(), routes::getString),
+                    readInbound(tailnet.optJSONObject("inbound")),
                 )
             },
             theme = stored.optString("theme", "system"),
@@ -111,6 +115,7 @@ internal class HostStore(context: Context) {
             .put("tailnet", settings.enrollment?.let {
                 JSONObject().put("server", it.controlUrl).put("hostname", it.hostname)
                     .put("suffix", it.dnsSuffix).put("routes", JSONArray(it.routes))
+                    .put("inbound", writeInbound(it.inbound))
             })
         val out = file.startWrite()
         try {
@@ -180,6 +185,30 @@ private fun parseQuota(header: String?): Quota? {
     }?.toMap().orEmpty()
     if (fields.isEmpty()) return null
     return Quota(fields["upload"] ?: 0, fields["download"] ?: 0, fields["total"] ?: 0, fields["expire"]?.takeIf { it > 0 })
+}
+
+private fun readInbound(json: JSONObject?): TailnetInbound {
+    val ports = json?.optJSONArray("rules") ?: JSONArray()
+    val rules = List(ports.length()) { index ->
+        val rule = ports.getJSONObject(index)
+        InboundPortRule(rule.getInt("tailnetPort"), rule.getInt("localPort"))
+    }
+    return when (json?.optString("mode")) {
+        "allow_list" -> TailnetInbound.AllowList(rules)
+        "allow_all" -> TailnetInbound.AllowAll(rules)
+        else -> TailnetInbound.Disabled
+    }
+}
+
+private fun writeInbound(policy: TailnetInbound): JSONObject {
+    val (mode, rules) = when (policy) {
+        TailnetInbound.Disabled -> "disabled" to emptyList()
+        is TailnetInbound.AllowList -> "allow_list" to policy.rules
+        is TailnetInbound.AllowAll -> "allow_all" to policy.overrides
+    }
+    return JSONObject().put("mode", mode).put("rules", JSONArray(rules.map {
+        JSONObject().put("tailnetPort", it.tailnetPort).put("localPort", it.localPort)
+    }))
 }
 
 private fun readAppRouting(json: JSONObject): AppRouting {

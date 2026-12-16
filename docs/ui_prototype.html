@@ -196,9 +196,10 @@
       proxyView: 'nodes', // nodes | profiles | streams
       proxyOn: true,
       meshOn: true,
-      fault: 'none', // none | revoked | update_failed | key_expired
+      fault: 'none', // none | needs_login | private_dns | update_failed | revoked
       routingMode: 'profile', // profile | rule | global | direct
       logFilter: 'all', // all | mesh | proxy
+      sheetError: '',
       activeGroup: '主力出口',
       groupChoice: {
         '主力出口': '香港 Hysteria2 01',
@@ -219,14 +220,22 @@
         { name: '美西圣何塞 01', proto: 'Trojan', ms: 148, udp: true },
       ],
       mesh: {
+        preset: 'headscale', // headscale | tailscale
+        customControlUrl: 'https://headscale.example.org',
         controlUrl: 'https://headscale.example.org',
         hostname: 'pixel-9',
         ip4: '100.64.0.18',
         ip6: 'fd7a:115c:a1e0::12',
         dnsSuffix: 'home.example.org',
+        discoveredDnsSuffix: 'home.example.org',
+        authUrl: 'https://headscale.example.org/register/nodekey:9f4a2c8b',
         remembered: true,
         authKey: '',
         subnets: ['192.168.80.0/24'],
+        inboundMode: 'disabled', // disabled | allowlist | all
+        inboundRulesText: '22:8022, 8080',
+        inboundRules: [],
+        showAdvanced: false,
       },
       peers: [
         { name: 'synology-nas', ip: '100.64.0.2', sys: 'Linux', online: true, direct: true, relay: '', ms: 4, advertised: ['192.168.80.0/24'] },
@@ -254,6 +263,58 @@
       }
     };
 
+    function esc(val) {
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function parseInboundRules(text) {
+      const tokens = String(text || '').replace(/：/g, ':').split(/[\s,，]+/).map(s => s.trim()).filter(Boolean);
+      const rules = [];
+      const seen = new Set();
+      for (const tok of tokens) {
+        const parts = tok.split(':');
+        if (parts.length > 2 || parts.some(p => !/^\d+$/.test(p))) {
+          return { error: `端口格式无效：${tok}（示例：8080 或 22:8022）` };
+        }
+        const tailnetPort = Number(parts[0]);
+        const localPort = parts.length === 2 ? Number(parts[1]) : tailnetPort;
+        if (tailnetPort < 1 || tailnetPort > 65535 || localPort < 1 || localPort > 65535) {
+          return { error: `端口超出范围 1-65535：${tok}` };
+        }
+        if (seen.has(tailnetPort)) {
+          return { error: `重复声明了组网端口 ${tailnetPort}` };
+        }
+        seen.add(tailnetPort);
+        rules.push({ tailnetPort, localPort });
+      }
+      return { rules };
+    }
+
+    function formatInboundSummary() {
+      if (app.mesh.inboundMode === 'disabled') return '未开放（默认阻止外部连入）';
+      const list = app.mesh.inboundRules.map(r =>
+        r.tailnetPort === r.localPort ? `${r.tailnetPort}` : `${r.tailnetPort} 映射至 ${r.localPort}`
+      );
+      if (app.mesh.inboundMode === 'all') {
+        return list.length ? `全部端口开放（含映射 ${list.join('，')}）` : '全部端口开放';
+      }
+      return list.length ? `已开放 ${list.join('，')}` : '指定端口（未配置）';
+    }
+
+    function resolvedProxyLabel(groupName) {
+      const choice = app.groupChoice[groupName];
+      if (choice === '自动选优') {
+        const best = app.nodes.filter(n => n.name !== '自动选优').sort((a, b) => a.ms - b.ms)[0];
+        return best ? `自动选优（${best.name}）` : choice;
+      }
+      return choice;
+    }
+
     function toggleDeviceTheme() {
       app.deviceTheme = app.deviceTheme === 'light' ? 'dark' : 'light';
       document.getElementById('phone-root').setAttribute('data-mode', app.deviceTheme);
@@ -268,23 +329,46 @@
     }
 
     function cycleFault() {
-      const order = ['none', 'revoked', 'update_failed', 'key_expired'];
+      const order = ['none', 'needs_login', 'private_dns', 'update_failed', 'revoked'];
       const labels = {
         none: '场景：正常运行',
-        revoked: '场景：系统抢占断开',
+        needs_login: '场景：免密钥网页登录',
+        private_dns: '场景：系统私人 DNS 冲突',
         update_failed: '场景：热更新回滚保活',
-        key_expired: '场景：组网密钥过期',
+        revoked: '场景：系统抢占断开',
       };
       app.fault = order[(order.indexOf(app.fault) + 1) % order.length];
       if (app.fault === 'revoked') {
         app.proxyOn = false;
         app.meshOn = false;
-      } else if (app.fault === 'update_failed' || app.fault === 'key_expired') {
+      } else if (app.fault === 'update_failed' || app.fault === 'needs_login' || app.fault === 'private_dns') {
         app.proxyOn = true;
         app.meshOn = true;
+        if (app.fault === 'private_dns' && !app.mesh.dnsSuffix) {
+          app.mesh.dnsSuffix = app.mesh.discoveredDnsSuffix || 'home.example.org';
+        }
       }
       document.getElementById('fault-btn').textContent = labels[app.fault];
       render();
+    }
+
+    function completeWebLogin() {
+      app.mesh.remembered = true;
+      app.fault = 'none';
+      document.getElementById('fault-btn').textContent = '场景：正常运行';
+      app.logs.unshift({
+        seq: Date.now(),
+        src: 'mesh',
+        text: '18:42:18 浏览器网页授权已完成，组网节点证书已落盘并建立连接',
+      });
+      render();
+    }
+
+    function adoptDiscoveredDns() {
+      if (app.mesh.discoveredDnsSuffix) {
+        app.mesh.dnsSuffix = app.mesh.discoveredDnsSuffix;
+        render();
+      }
     }
 
     function setTab(t) {
@@ -329,11 +413,20 @@
           <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-warn-soft); color: var(--tf-warn);">
             <div class="text-xs leading-relaxed">新订阅配置存在语法错误，已自动维持原有隧道连接不断开。</div>
           </div>`;
-      } else if (app.fault === 'key_expired' && app.meshOn) {
+      } else if (app.fault === 'needs_login' && app.meshOn) {
         notice = `
-          <div class="mb-4 p-3.5 rounded-2xl flex items-center justify-between gap-3" style="background: var(--tf-warn-soft);">
-            <div class="text-xs leading-relaxed" style="color: var(--tf-warn);">组网预授权密钥已失效，内网设备暂不可达；公网代理仍正常转发。</div>
-            <button onclick="openSheet('meshConfig')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold" style="background: var(--tf-surface); color: var(--tf-ink);">更换密钥</button>
+          <div class="mb-4 p-3.5 rounded-2xl space-y-2.5" style="background: var(--tf-warn-soft);">
+            <div class="text-xs leading-relaxed" style="color: var(--tf-warn);">组网节点等待登录授权；公网代理仍正常转发。无需命令行生成密钥，可直接在浏览器确认登录。</div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="completeWebLogin()" class="px-3 py-1.5 rounded-full text-xs font-semibold text-white" style="background: var(--tf-mesh);">打开浏览器完成组网登录</button>
+              <button onclick="openSheet('meshConfig')" class="px-3 py-1.5 rounded-full text-xs font-medium" style="background: var(--tf-surface); color: var(--tf-ink);">改填预授权密钥</button>
+            </div>
+          </div>`;
+      } else if (app.fault === 'private_dns' && app.meshOn && app.mesh.dnsSuffix) {
+        notice = `
+          <div class="mb-4 p-3.5 rounded-2xl space-y-1" style="background: var(--tf-warn-soft); color: var(--tf-warn);">
+            <div class="text-xs font-semibold">系统“私人 DNS”已开启</div>
+            <div class="text-xs leading-relaxed">Android 加密私人 DNS 可能会绕过组网内网域名（${esc(app.mesh.dnsSuffix)}）解析；若内网域名无法访问，请将系统私人 DNS 设为自动或关闭。</div>
           </div>`;
       }
 
@@ -358,8 +451,8 @@
                   <span class="w-3 h-3 rounded-full bg-white"></span>
                 </span>
               </div>
-              <div class="text-sm font-semibold mt-2 truncate">${app.mesh.hostname}</div>
-              <div class="text-xs tf-num mt-0.5" style="color: ${app.meshOn && app.fault === 'key_expired' ? 'var(--tf-warn)' : 'var(--tf-muted)'};">${!app.meshOn ? '已停用' : (app.fault === 'key_expired' ? '需重新认证' : app.mesh.ip4)}</div>
+              <div class="text-sm font-semibold mt-2 truncate">${esc(app.mesh.hostname)}</div>
+              <div class="text-xs tf-num mt-0.5" style="color: ${app.meshOn && app.fault === 'needs_login' ? 'var(--tf-warn)' : 'var(--tf-muted)'};">${!app.meshOn ? '已停用' : (app.fault === 'needs_login' ? '等待网页登录' : esc(app.mesh.ip4))}</div>
             </button>
 
             <!-- Proxy Channel Switch -->
@@ -370,7 +463,7 @@
                   <span class="w-3 h-3 rounded-full bg-white"></span>
                 </span>
               </div>
-              <div class="text-sm font-semibold mt-2 truncate">${app.routingMode === 'global' ? app.groupChoice['全局出口'] : app.groupChoice['主力出口']}</div>
+              <div class="text-sm font-semibold mt-2 truncate">${esc(resolvedProxyLabel(app.routingMode === 'global' ? '全局出口' : '主力出口'))}</div>
               <div class="text-xs mt-0.5" style="color: var(--tf-muted);">${app.proxyOn ? ({ profile: '跟随订阅规则', rule: '按规则分流', global: '全局代理', direct: '全局直连' }[app.routingMode]) : '已停用'}</div>
             </button>
           </div>
@@ -400,7 +493,7 @@
               </div>
             </div>
             ${st.active
-              ? `<button onclick="flipChannel('off')" class="px-3 py-1 rounded-full text-xs font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">全部断开</button>`
+              ? `<button onclick="flipChannel('off')" class="px-3 py-1 rounded-full text-xs font-medium" style="background: var(--tf-subtle); color: var(--tf-ink);">关闭 VPN</button>`
               : `<span class="text-xs" style="color: var(--tf-muted);">点击上方任一通路启动</span>`
             }
           </div>
@@ -423,11 +516,11 @@
 
           <div class="py-3.5 flex items-center justify-between gap-3">
             <div class="min-w-0">
-              <div style="color: var(--tf-muted);">本机内网域名与子网</div>
-              <div class="text-sm font-medium tf-num mt-0.5 truncate">${app.mesh.hostname}.${app.mesh.dnsSuffix}</div>
+              <div style="color: var(--tf-muted);">本机内网域名与入站</div>
+              <div class="text-sm font-medium tf-num mt-0.5 truncate">${esc(app.mesh.dnsSuffix ? `${app.mesh.hostname}.${app.mesh.dnsSuffix}` : app.mesh.hostname)}</div>
             </div>
             <div class="text-right shrink-0">
-              <div class="tf-num font-medium" style="color: var(--tf-mesh);">${app.mesh.subnets.length} 个已接管子网</div>
+              <div class="tf-num font-medium" style="color: var(--tf-mesh);">${app.mesh.subnets.length} 个对端子网${app.mesh.inboundMode !== 'disabled' ? '，入站已开' : ''}</div>
               <button onclick="openSheet('meshConfig')" class="mt-0.5 font-medium" style="color: var(--tf-muted);">接入设置</button>
             </div>
           </div>
@@ -591,46 +684,72 @@
     function renderMesh() {
       const meshBadge = !app.meshOn
         ? { label: '未连接', bg: 'var(--tf-subtle)', fg: 'var(--tf-muted)' }
-        : app.fault === 'key_expired'
-          ? { label: '需重新认证', bg: 'var(--tf-warn-soft)', fg: 'var(--tf-warn)' }
+        : app.fault === 'needs_login'
+          ? { label: '等待网页登录', bg: 'var(--tf-warn-soft)', fg: 'var(--tf-warn)' }
           : { label: '协调器在线', bg: 'var(--tf-mesh-soft)', fg: 'var(--tf-mesh)' };
+      const canDiscoverDns = app.meshOn && app.fault !== 'needs_login' && !app.mesh.dnsSuffix && app.mesh.discoveredDnsSuffix;
       return `
         <section class="p-4 rounded-[22px] border space-y-3" style="background: var(--tf-surface); border-color: var(--tf-line);">
           <div class="flex items-start justify-between gap-2">
-            <div>
+            <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <span class="text-base font-semibold">${app.mesh.hostname}</span>
-                <span class="px-2 py-0.5 rounded-full text-xs font-medium" style="background: ${meshBadge.bg}; color: ${meshBadge.fg};">
+                <span class="text-base font-semibold truncate">${esc(app.mesh.hostname)}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium shrink-0" style="background: ${meshBadge.bg}; color: ${meshBadge.fg};">
                   ${meshBadge.label}
                 </span>
               </div>
-              <div class="text-xs mt-0.5 tf-num" style="color: var(--tf-muted);">${app.mesh.controlUrl}</div>
+              <div class="text-xs mt-0.5 tf-num truncate" style="color: var(--tf-muted);">${esc(app.mesh.controlUrl)}</div>
             </div>
-            <button onclick="openSheet('meshConfig')" class="px-3 py-1.5 rounded-full text-xs font-medium" style="background: var(--tf-subtle);">接入设置</button>
+            <button onclick="app.mesh.showAdvanced=false;openSheet('meshConfig')" class="px-3 py-1.5 rounded-full text-xs font-medium shrink-0" style="background: var(--tf-subtle);">接入设置</button>
           </div>
+
+          ${app.meshOn && app.fault === 'needs_login' ? `
+            <div class="p-3 rounded-xl space-y-2 text-xs" style="background: var(--tf-warn-soft);">
+              <div style="color: var(--tf-warn);">协调器已生成一次性 HTTPS 登录链接：</div>
+              <div class="tf-num truncate" style="color: var(--tf-muted);">${esc(app.mesh.authUrl)}</div>
+              <div class="flex items-center gap-2 pt-0.5">
+                <button onclick="completeWebLogin()" class="px-3 py-1.5 rounded-full font-semibold text-white" style="background: var(--tf-mesh);">打开浏览器完成组网登录</button>
+              </div>
+            </div>
+          ` : ''}
 
           <div class="pt-2.5 border-t grid grid-cols-2 gap-3 text-xs" style="border-color: var(--tf-line);">
             <div>
               <div style="color: var(--tf-muted);">本机组网 IPv4</div>
-              <div class="text-sm font-semibold tf-num mt-0.5">${app.mesh.ip4}</div>
+              <div class="text-sm font-semibold tf-num mt-0.5">${app.meshOn && app.fault !== 'needs_login' ? esc(app.mesh.ip4) : '待分配'}</div>
             </div>
             <div>
               <div style="color: var(--tf-muted);">内网域名后缀</div>
-              <div class="text-sm font-semibold mt-0.5 truncate">${app.mesh.dnsSuffix || '未启用'}</div>
+              <div class="text-sm font-semibold mt-0.5 truncate">${esc(app.mesh.dnsSuffix) || '未启用'}</div>
             </div>
           </div>
 
+          ${canDiscoverDns ? `
+            <div class="p-2.5 rounded-xl flex items-center justify-between gap-2 text-xs" style="background: var(--tf-mesh-soft);">
+              <span class="truncate" style="color: var(--tf-mesh);">协调器内网域名 ${esc(app.mesh.discoveredDnsSuffix)}</span>
+              <button onclick="adoptDiscoveredDns()" class="px-2.5 py-1 rounded-full font-medium text-white shrink-0" style="background: var(--tf-mesh);">启用域名解析</button>
+            </div>
+          ` : ''}
+
           <div class="pt-2.5 border-t space-y-1.5 text-xs" style="border-color: var(--tf-line);">
             <div class="flex items-center justify-between">
-              <span style="color: var(--tf-muted);">本机已接管的局域网子网</span>
-              <button onclick="openSheet('meshConfig')" class="font-medium" style="color: var(--tf-mesh);">增删网段</button>
+              <span style="color: var(--tf-muted);">可访问的对端子网</span>
+              <button onclick="app.mesh.showAdvanced=true;openSheet('meshConfig')" class="font-medium" style="color: var(--tf-mesh);">管理网段</button>
             </div>
             <div class="flex flex-wrap gap-1.5">
               ${app.mesh.subnets.length
-                ? app.mesh.subnets.map(r => `<span class="px-2.5 py-0.5 rounded-full tf-num font-medium" style="background: var(--tf-mesh-soft); color: var(--tf-mesh);">${r}</span>`).join('')
-                : `<span style="color: var(--tf-muted);">未配置额外子网，当前仅接管 100.64.0.0/10</span>`
+                ? app.mesh.subnets.map(r => `<span class="px-2.5 py-0.5 rounded-full tf-num font-medium" style="background: var(--tf-mesh-soft); color: var(--tf-mesh);">${esc(r)}</span>`).join('')
+                : `<span style="color: var(--tf-muted);">未配置对端子网，当前仅路由组网设备网段</span>`
               }
             </div>
+          </div>
+
+          <div class="pt-2.5 border-t flex items-center justify-between gap-2 text-xs" style="border-color: var(--tf-line);">
+            <div class="min-w-0">
+              <div style="color: var(--tf-muted);">本机服务入站</div>
+              <div class="font-medium tf-num mt-0.5 truncate" style="color: ${app.mesh.inboundMode === 'disabled' ? 'var(--tf-muted)' : 'var(--tf-mesh)'};">${esc(formatInboundSummary())}</div>
+            </div>
+            <button onclick="app.mesh.showAdvanced=true;openSheet('meshConfig')" class="font-medium shrink-0" style="color: var(--tf-mesh);">入站设置</button>
           </div>
         </section>
 
@@ -756,7 +875,6 @@
       const target = app.profiles.find(p => p.id === id);
       if (!target) return;
       if (target.name === app.activeProfile && app.proxyOn) {
-        alert('该订阅正在运行中，请先切换到其他订阅或关闭公网代理通路后再删除');
         return;
       }
       app.profiles = app.profiles.filter(p => p.id !== id);
@@ -789,6 +907,45 @@
       }
     }
 
+    function captureMeshDraft() {
+      const urlEl = document.getElementById('f-url');
+      if (urlEl && app.mesh.preset === 'headscale') app.mesh.customControlUrl = urlEl.value.trim();
+      const hostEl = document.getElementById('f-host');
+      if (hostEl) app.mesh.hostname = hostEl.value.trim().toLowerCase();
+      const keyEl = document.getElementById('f-key');
+      if (keyEl) app.mesh.authKey = keyEl.value;
+      const dnsEl = document.getElementById('f-dns');
+      if (dnsEl) app.mesh.dnsSuffix = dnsEl.value.trim().toLowerCase();
+      const subEl = document.getElementById('f-subnets');
+      if (subEl) app.mesh.subnets = subEl.value.split('\n').map(x => x.trim()).filter(Boolean);
+      const inEl = document.getElementById('f-inbound');
+      if (inEl) app.mesh.inboundRulesText = inEl.value;
+    }
+
+    function setMeshPreset(preset) {
+      captureMeshDraft();
+      app.mesh.preset = preset;
+      app.mesh.controlUrl = preset === 'tailscale'
+        ? 'https://controlplane.tailscale.com'
+        : (app.mesh.customControlUrl || 'https://headscale.example.org');
+      app.sheetError = '';
+      openSheet('meshConfig');
+    }
+
+    function toggleMeshAdvanced() {
+      captureMeshDraft();
+      app.mesh.showAdvanced = !app.mesh.showAdvanced;
+      openSheet('meshConfig');
+    }
+
+    function setInboundMode(mode) {
+      captureMeshDraft();
+      app.mesh.inboundMode = mode;
+      app.mesh.showAdvanced = true;
+      app.sheetError = '';
+      openSheet('meshConfig');
+    }
+
     function openSheet(kind) {
       const overlay = document.getElementById('sheet-overlay');
       const title = document.getElementById('sheet-title');
@@ -797,32 +954,90 @@
 
       if (kind === 'meshConfig') {
         title.textContent = '私有组网接入设置';
+        const advCount = (app.mesh.dnsSuffix ? 1 : 0) + (app.mesh.subnets.length ? 1 : 0) + (app.mesh.inboundMode !== 'disabled' ? 1 : 0);
         content.innerHTML = `
           <div class="space-y-3">
+            ${app.sheetError ? `
+              <div class="p-2.5 rounded-xl text-xs" style="background: var(--tf-fault-soft); color: var(--tf-fault);">${esc(app.sheetError)}</div>
+            ` : ''}
+
             <div>
-              <label class="block font-medium mb-1">协调服务器网址（必须为 HTTPS）</label>
-              <input id="f-url" type="text" value="${app.mesh.controlUrl}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
-            </div>
-            <div class="grid grid-cols-2 gap-2.5">
-              <div>
-                <label class="block font-medium mb-1">本机名称（小写字母与数字）</label>
-                <input id="f-host" type="text" value="${app.mesh.hostname}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              <label class="block font-medium mb-1">协调服务器</label>
+              <div class="grid grid-cols-2 p-0.5 rounded-full text-xs mb-2" style="background: var(--tf-subtle);">
+                ${[
+                  { k: 'headscale', label: 'Headscale 自建' },
+                  { k: 'tailscale', label: 'Tailscale 官方' },
+                ].map(p => `
+                  <button onclick="setMeshPreset('${p.k}')" class="py-1.5 rounded-full font-medium" style="${app.mesh.preset === p.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${p.label}</button>
+                `).join('')}
               </div>
-              <div>
-                <label class="block font-medium mb-1">内网域名后缀（选填）</label>
-                <input id="f-dns" type="text" value="${app.mesh.dnsSuffix}" placeholder="home.example.org" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              ${app.mesh.preset === 'headscale' ? `
+                <input id="f-url" type="text" value="${esc(app.mesh.controlUrl)}" placeholder="https://headscale.example.org" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              ` : `
+                <div class="px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line); color: var(--tf-muted);">https://controlplane.tailscale.com</div>
+              `}
+            </div>
+
+            <div>
+              <div class="flex items-baseline justify-between mb-1">
+                <label class="font-medium">本机设备名称</label>
+                <span style="color: var(--tf-muted);">首次已按机型自动预填</span>
               </div>
+              <input id="f-host" type="text" value="${esc(app.mesh.hostname)}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
             </div>
+
             <div>
-              <label class="block font-medium mb-1">预授权密钥</label>
-              <input id="f-key" type="password" value="${app.mesh.authKey}" placeholder="${app.mesh.remembered ? '本地存有历史状态，可留空尝试重连' : '请输入协调器签发的预授权密钥'}" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+              <label class="block font-medium mb-1">预授权密钥（选填）</label>
+              <input id="f-key" type="password" value="${esc(app.mesh.authKey)}" placeholder="${app.mesh.remembered ? '本地已有登录状态；留空可直接复用或走网页登录' : '留空保存后可通过浏览器网页登录'}" class="w-full px-3 py-2 rounded-xl border" style="background: var(--tf-bg); border-color: var(--tf-line);" />
             </div>
-            <div>
-              <label class="block font-medium mb-1">要接管的子网网段（每行一个 CIDR）</label>
-              <textarea id="f-subnets" rows="2" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);">${app.mesh.subnets.join('\n')}</textarea>
+
+            <div class="pt-1 border-t" style="border-color: var(--tf-line);">
+              <button onclick="toggleMeshAdvanced()" class="w-full py-1.5 flex items-center justify-between font-medium" style="color: var(--tf-mesh);">
+                <span>高级网络与入站设置</span>
+                <span class="tf-num" style="color: var(--tf-muted);">${app.mesh.showAdvanced ? '收起' : `展开（已配 ${advCount} 项）`}</span>
+              </button>
+
+              ${app.mesh.showAdvanced ? `
+                <div class="mt-2.5 space-y-3">
+                  <div>
+                    <label class="block font-medium mb-1">内网域名后缀（选填）</label>
+                    <input id="f-dns" type="text" value="${esc(app.mesh.dnsSuffix)}" placeholder="连接后也可在组网页一键启用协调器域名" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+                  </div>
+
+                  <div>
+                    <label class="block font-medium mb-1">可访问的对端子网（选填，每行一个 CIDR）</label>
+                    <textarea id="f-subnets" rows="2" placeholder="填写对端路由节点已批准的子网，例如 192.168.80.0/24" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);">${esc(app.mesh.subnets.join('\n'))}</textarea>
+                  </div>
+
+                  <div class="space-y-2">
+                    <div class="flex items-baseline justify-between">
+                      <label class="font-medium">本机服务入站</label>
+                      <span style="color: var(--tf-muted);">修改即时生效，不断开隧道</span>
+                    </div>
+                    <div class="grid grid-cols-3 p-0.5 rounded-full text-xs" style="background: var(--tf-subtle);">
+                      ${[
+                        { k: 'disabled', label: '关闭' },
+                        { k: 'allowlist', label: '指定端口' },
+                        { k: 'all', label: '全部端口' },
+                      ].map(m => `
+                        <button onclick="setInboundMode('${m.k}')" class="py-1.5 rounded-full font-medium" style="${app.mesh.inboundMode === m.k ? 'background: var(--tf-surface); color: var(--tf-ink);' : 'color: var(--tf-muted);'}">${m.label}</button>
+                      `).join('')}
+                    </div>
+                    ${app.mesh.inboundMode === 'disabled' ? `
+                      <p style="color: var(--tf-muted);">默认阻止组网内其他设备连入本机端口，仅允许本机主动访问对端。</p>
+                    ` : `
+                      <div>
+                        <input id="f-inbound" type="text" value="${esc(app.mesh.inboundRulesText)}" placeholder="${app.mesh.inboundMode === 'allowlist' ? '例如 8080, 22:8022（外部 22 转发至本机 8022）' : '选填端口映射覆盖，例如 22:8022'}" class="w-full px-3 py-2 rounded-xl border tf-num" style="background: var(--tf-bg); border-color: var(--tf-line);" />
+                        <p class="mt-1" style="color: var(--tf-muted);">支持免 Root 端口映射（如 Termux SSH 填 22:8022，组网内可直接连 22 端口）。</p>
+                      </div>
+                    `}
+                  </div>
+                </div>
+              ` : ''}
             </div>
-            <div class="pt-1 flex items-center justify-between">
-              <button onclick="app.mesh.remembered=false;openSheet('meshConfig')" class="font-medium" style="color: var(--tf-fault);">调用 SDK 清除本地状态</button>
+
+            <div class="pt-2 flex items-center justify-between">
+              <button onclick="app.mesh.remembered=false;app.sheetError='';openSheet('meshConfig')" class="font-medium" style="color: var(--tf-fault);">清除本地节点状态</button>
               <button onclick="saveMeshSheet()" class="px-4 py-2 rounded-full font-medium text-white" style="background: var(--tf-mesh);">保存设置</button>
             </div>
           </div>
@@ -901,7 +1116,8 @@
               ${visibleLogs.length === 0 ? '<div>暂无日志记录</div>' : visibleLogs.map(l => `
                 <div style="color: ${l.src === 'mesh' ? 'var(--tf-mesh)' : l.src === 'proxy' ? 'var(--tf-proxy)' : 'var(--tf-muted)'};">${l.text}</div>
               `).join('')}
-              ${app.fault === 'key_expired' ? `<div style="color: var(--tf-warn);">18:42:01 组网协调器返回 NeedsLogin（密钥已失效），等待更换密钥</div>` : ''}
+              ${app.fault === 'needs_login' ? `<div style="color: var(--tf-warn);">18:42:01 组网协调器返回 NeedsLogin，已生成一次性 HTTPS 登录链接 [redacted]</div>` : ''}
+              ${app.fault === 'private_dns' ? `<div style="color: var(--tf-warn);">18:42:04 检测到系统私人 DNS (DoT) 处于激活态，可能绕过组网内网域名解析</div>` : ''}
             </div>
           </div>
         `;
@@ -909,31 +1125,57 @@
     }
 
     function saveMeshSheet() {
-      const url = document.getElementById('f-url').value.trim();
-      const host = document.getElementById('f-host').value.trim().toLowerCase();
-      const dns = document.getElementById('f-dns').value.trim().toLowerCase();
-      const subnets = document.getElementById('f-subnets').value.split('\n').map(x => x.trim()).filter(Boolean);
+      captureMeshDraft();
+      const url = app.mesh.preset === 'tailscale'
+        ? 'https://controlplane.tailscale.com'
+        : app.mesh.customControlUrl;
+      const host = app.mesh.hostname;
+      const dns = app.mesh.dnsSuffix;
+      const subnets = app.mesh.subnets;
       if (!url.startsWith('https://')) {
-        alert('协调服务器网址必须以 https:// 开头');
+        app.sheetError = '协调服务器网址必须以 https:// 开头';
+        openSheet('meshConfig');
         return;
       }
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) {
-        alert('设备名称只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
+        app.sheetError = '设备名称只能包含小写字母、数字和连字符，且不能以连字符开头或结尾';
+        openSheet('meshConfig');
         return;
       }
       if (subnets.some(r => r === '0.0.0.0/0' || r === '::/0')) {
-        alert('不能填入默认路由 0.0.0.0/0 或 ::/0，请填写具体的局域网网段（如 192.168.80.0/24）');
+        app.sheetError = '不能填入默认路由 0.0.0.0/0 或 ::/0，请填写具体的对端子网（如 192.168.80.0/24）';
+        app.mesh.showAdvanced = true;
+        openSheet('meshConfig');
         return;
       }
+      if (app.mesh.inboundMode !== 'disabled') {
+        const parsed = parseInboundRules(app.mesh.inboundRulesText);
+        if (parsed.error) {
+          app.sheetError = parsed.error;
+          app.mesh.showAdvanced = true;
+          openSheet('meshConfig');
+          return;
+        }
+        if (app.mesh.inboundMode === 'allowlist' && parsed.rules.length === 0) {
+          app.sheetError = '指定端口模式下请至少填写一个开放端口，或切换为关闭入站';
+          app.mesh.showAdvanced = true;
+          openSheet('meshConfig');
+          return;
+        }
+        app.mesh.inboundRules = parsed.rules;
+      } else {
+        app.mesh.inboundRules = [];
+      }
+      app.sheetError = '';
       app.mesh.controlUrl = url;
-      app.mesh.hostname = host;
-      app.mesh.dnsSuffix = dns;
-      app.mesh.subnets = subnets;
-      const keyVal = document.getElementById('f-key').value.trim();
+      const keyVal = app.mesh.authKey.trim();
       if (keyVal) {
         app.mesh.authKey = keyVal;
         app.mesh.remembered = true;
-        if (app.fault === 'key_expired') app.fault = 'none';
+        if (app.fault === 'needs_login') {
+          app.fault = 'none';
+          document.getElementById('fault-btn').textContent = '场景：正常运行';
+        }
       }
       closeSheet();
       render();
@@ -988,9 +1230,12 @@
             tailnet: app.meshOn ? {
               controlUrl: app.mesh.controlUrl,
               hostname: app.mesh.hostname,
-              authKey: app.mesh.authKey || (app.mesh.remembered ? '' : '<pre-auth-key>'),
+              authKey: app.mesh.authKey || '',
               dnsSuffix: app.mesh.dnsSuffix,
               subnetRoutes: app.mesh.subnets,
+              inbound: app.mesh.inboundMode === 'disabled'
+                ? { mode: 'Disabled' }
+                : { mode: app.mesh.inboundMode === 'allowlist' ? 'AllowList' : 'AllowAll', rules: app.mesh.inboundRules },
             } : null,
           }, null, 2);
     }
