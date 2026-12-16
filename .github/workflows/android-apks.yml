@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
-      signing: ${{ steps.assemble.outputs.signing }}
+      suffix: ${{ steps.assemble.outputs.suffix }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -57,11 +57,11 @@ jobs:
             trap 'rm -f -- "$RELEASE_STORE_FILE"' EXIT
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RELEASE_STORE_FILE"
             unset RELEASE_KEYSTORE_BASE64
-            echo "APK_SIGNING=release" >> "$GITHUB_ENV"
-            echo "signing=release" >> "$GITHUB_OUTPUT"
+            echo "APK_SUFFIX=" >> "$GITHUB_ENV"
+            echo "suffix=" >> "$GITHUB_OUTPUT"
           else
-            echo "APK_SIGNING=debug-signed" >> "$GITHUB_ENV"
-            echo "signing=debug-signed" >> "$GITHUB_OUTPUT"
+            echo "APK_SUFFIX=-debug-signed" >> "$GITHUB_ENV"
+            echo "suffix=-debug-signed" >> "$GITHUB_OUTPUT"
           fi
           ./gradlew --no-daemon :app:assembleRelease
 
@@ -89,24 +89,24 @@ jobs:
           for apk in app/build/outputs/apk/release/*.apk; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
             name="$(basename "$apk" .apk)"
-            cp "$apk" "$RUNNER_TEMP/TunnelFusion-apks/$name-$APK_SIGNING.apk"
+            cp "$apk" "$RUNNER_TEMP/TunnelFusion-apks/${name}${APK_SUFFIX}.apk"
           done
 
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-arm64-v8a-${{ env.APK_SIGNING }}.apk
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-arm64-v8a${{ env.APK_SUFFIX }}.apk
           archive: false
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-armeabi-v7a-${{ env.APK_SIGNING }}.apk
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-armeabi-v7a${{ env.APK_SUFFIX }}.apk
           archive: false
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-x86_64-${{ env.APK_SIGNING }}.apk
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-x86_64${{ env.APK_SUFFIX }}.apk
           archive: false
           if-no-files-found: error
 
@@ -120,17 +120,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: TunnelFusion-arm64-v8a-${{ needs.build.outputs.signing }}.apk
+          name: TunnelFusion-arm64-v8a${{ needs.build.outputs.suffix }}.apk
           path: release-apks
 
       - uses: actions/download-artifact@v8
         with:
-          name: TunnelFusion-armeabi-v7a-${{ needs.build.outputs.signing }}.apk
+          name: TunnelFusion-armeabi-v7a${{ needs.build.outputs.suffix }}.apk
           path: release-apks
 
       - uses: actions/download-artifact@v8
         with:
-          name: TunnelFusion-x86_64-${{ needs.build.outputs.signing }}.apk
+          name: TunnelFusion-x86_64${{ needs.build.outputs.suffix }}.apk
           path: release-apks
 
       - name: Publish GitHub Release
