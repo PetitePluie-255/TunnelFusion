@@ -1,7 +1,20 @@
+import com.android.build.api.variant.FilterConfiguration.FilterType
+
 plugins {
     id("com.android.application") version "9.4.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.0"
 }
+
+val goTargetAbis = mapOf(
+    "android/arm64" to "arm64-v8a",
+    "android/arm" to "armeabi-v7a",
+    "android/amd64" to "x86_64",
+    "android/386" to "x86",
+)
+val packagedAbis = providers.gradleProperty("tunnelTargets").get().split(",").map(String::trim).flatMap { target ->
+    if (target == "android") goTargetAbis.values.toList()
+    else listOf(requireNotNull(goTargetAbis[target]) { "Unsupported Android Go target: $target" })
+}.distinct()
 
 android {
     namespace = "dev.tunnelfusion.app"
@@ -11,8 +24,23 @@ android {
         applicationId = "dev.tunnelfusion.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(*packagedAbis.toTypedArray())
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            excludes += (goTargetAbis.values - packagedAbis.toSet()).map { "lib/$it/**" }
+        }
     }
 
     val releaseStoreFile = providers.gradleProperty("RELEASE_STORE_FILE")
@@ -22,7 +50,11 @@ android {
     signingConfigs {
         if (!releaseStoreFile.isNullOrBlank()) {
             create("release") {
-                storeFile = rootProject.file(releaseStoreFile)
+                storeFile = if (releaseStoreFile.startsWith("~/")) {
+                    File(System.getProperty("user.home"), releaseStoreFile.removePrefix("~/"))
+                } else {
+                    rootProject.file(releaseStoreFile)
+                }
                 storePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD")
                     .orElse(providers.environmentVariable("RELEASE_STORE_PASSWORD"))
                     .orNull
@@ -50,6 +82,19 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+androidComponents.onVariants { variant ->
+    for (output in variant.outputs) {
+        val abi = output.filters.singleOrNull { it.filterType == FilterType.ABI }?.identifier
+        if (variant.buildType == "release") {
+            output.enabled.set(abi != null)
+            if (abi != null) output.outputFileName.set("TunnelFusion-$abi.apk")
+        } else {
+            output.enabled.set(abi == null)
+            if (abi == null) output.outputFileName.set("app-debug.apk")
+        }
     }
 }
 

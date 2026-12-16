@@ -28,7 +28,19 @@
 ./gradlew :app:assembleRelease
 ```
 
-APK 位于 `app/build/outputs/apk/debug/` 与 `app/build/outputs/apk/release/`（未通过 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 指定正式签名库时，Release 构建默认回退使用本机 Debug 签名以便直接安装验证）。先在「代理」导入 Mihomo YAML，或在「组网」填写协调服务器、设备名和可选的密钥、MagicDNS 后缀与子网。回到首页，打开需要的通路并完成系统 VPN 授权。首页的「组网路由已就绪」表示 Android 已安装路由。组网节点在 VPN 启动后于后台开始连接协调器。
+Debug APK 位于 `app/build/outputs/apk/debug/`。可用 `-PtunnelTargets=android/arm64` 只打 ARM64 调试包。Release APK 位于 `app/build/outputs/apk/release/`，按设备架构选择对应文件。
+
+| 架构 | Release APK |
+| --- | --- |
+| ARM64 手机 | `TunnelFusion-arm64-v8a.apk` |
+| 32 位 ARM 手机 | `TunnelFusion-armeabi-v7a.apk` |
+| x86-64 设备或模拟器 | `TunnelFusion-x86_64.apk` |
+
+本地 Release 构建可通过 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS` 和 `RELEASE_KEY_PASSWORD` 使用正式签名库。签名库路径支持 `~/` 前缀。未配置签名库时使用本机 Debug 签名。
+
+GitHub 的 **Actions → Build Android APKs** 支持手动运行，推送 `v*` 标签也会触发。可在该次运行的 Artifacts 分别下载三个 APK，下载后可直接安装。正式签名需在仓库的 Actions secrets 配置 `RELEASE_KEYSTORE_BASE64`（签名库文件的 Base64 编码）、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS` 和 `RELEASE_KEY_PASSWORD`。没有配置这些值时，工作流会在 APK 文件名中标为 `debug-signed`。发布新版本前更新 `app/build.gradle.kts` 中的 `versionName`，并递增 `versionCode`。覆盖安装需要沿用同一个签名库。
+
+先在「代理」导入 Mihomo YAML，或在「组网」填写协调服务器、设备名和可选的密钥、MagicDNS 后缀与子网。回到首页，打开需要的通路并完成系统 VPN 授权。首页的「组网路由已就绪」表示 Android 已安装路由。组网节点在 VPN 启动后于后台开始连接协调器。
 
 代理页支持切换转发模式、选择与测试策略组、刷新远程订阅和查看活跃连接。「关闭全部连接」只关闭连接。组网页从内嵌节点读取真实协调器状态、分配地址和可见对端。设置页支持按应用分流和调整 MTU，诊断页查看近期内核日志。
 

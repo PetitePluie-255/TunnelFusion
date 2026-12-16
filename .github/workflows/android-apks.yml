@@ -1,0 +1,106 @@
+name: Build Android APKs
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: core/go.sum
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses >/dev/null)
+          "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
+
+      - name: Assemble release APKs
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$RELEASE_KEYSTORE_BASE64$RELEASE_STORE_PASSWORD$RELEASE_KEY_ALIAS$RELEASE_KEY_PASSWORD" ]]; then
+            : "${RELEASE_KEYSTORE_BASE64:?Missing RELEASE_KEYSTORE_BASE64}"
+            : "${RELEASE_STORE_PASSWORD:?Missing RELEASE_STORE_PASSWORD}"
+            : "${RELEASE_KEY_ALIAS:?Missing RELEASE_KEY_ALIAS}"
+            : "${RELEASE_KEY_PASSWORD:?Missing RELEASE_KEY_PASSWORD}"
+            umask 077
+            RELEASE_STORE_FILE="$(mktemp "$RUNNER_TEMP/TunnelFusion-signing.XXXXXX")"
+            export RELEASE_STORE_FILE
+            trap 'rm -f -- "$RELEASE_STORE_FILE"' EXIT
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RELEASE_STORE_FILE"
+            unset RELEASE_KEYSTORE_BASE64
+            echo "APK_SIGNING=release" >> "$GITHUB_ENV"
+          else
+            echo "APK_SIGNING=debug-signed" >> "$GITHUB_ENV"
+          fi
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify and prepare APKs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          directory = Path("app/build/outputs/apk/release")
+          expected = {
+              f"TunnelFusion-{abi}.apk": abi
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")
+          }
+          actual = {path.name for path in directory.glob("*.apk")}
+          if actual != expected.keys():
+              raise SystemExit(f"Unexpected APKs: {sorted(actual)}")
+          for name, abi in expected.items():
+              with ZipFile(directory / name) as apk:
+                  native = [entry for entry in apk.namelist() if entry.startswith("lib/") and entry.endswith(".so")]
+                  if f"lib/{abi}/libgojni.so" not in native or any(path.split("/")[1] != abi for path in native):
+                      raise SystemExit(f"Unexpected native libraries in {name}: {native}")
+          PY
+          mkdir -p "$RUNNER_TEMP/TunnelFusion-apks"
+          for apk in app/build/outputs/apk/release/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+            name="$(basename "$apk" .apk)"
+            cp "$apk" "$RUNNER_TEMP/TunnelFusion-apks/$name-$APK_SIGNING.apk"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-arm64-v8a-${{ env.APK_SIGNING }}.apk
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-armeabi-v7a-${{ env.APK_SIGNING }}.apk
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/TunnelFusion-apks/TunnelFusion-x86_64-${{ env.APK_SIGNING }}.apk
+          archive: false
+          if-no-files-found: error

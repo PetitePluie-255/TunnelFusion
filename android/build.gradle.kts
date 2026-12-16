@@ -81,7 +81,9 @@ val bindCore = tasks.register<BindCore>("bindCore") {
     ndkVersion.set(android.ndkVersion)
     goVersion.set(providers.exec { commandLine("go", "env", "GOVERSION") }.standardOutput.asText.map(String::trim))
     script.set(rootProject.layout.projectDirectory.file("scripts/bind-android.sh"))
-    targets.set(providers.gradleProperty("tunnelTargets").orElse("android/arm64,android/arm,android/amd64"))
+    targets.set(providers.gradleProperty("tunnelTargets").map { value ->
+        value.split(",").joinToString(",") { it.trim() }
+    })
     jni.set(layout.buildDirectory.dir("go/jni"))
     classes.set(layout.buildDirectory.file("go/classes.jar"))
 }
